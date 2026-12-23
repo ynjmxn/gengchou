@@ -5110,6 +5110,159 @@ mod tests {
         assert_eq!(data.windows[0].duration_seconds, Some(ONE_WEEK_SECONDS));
     }
 
+    struct GrokCursorLoopbackServer {
+        port: u16,
+        paths: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl GrokCursorLoopbackServer {
+        fn start() -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("bind grok cursor loopback server");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking grok cursor loopback server");
+            let port = listener
+                .local_addr()
+                .expect("grok cursor loopback port")
+                .port();
+            let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_paths = paths.clone();
+            let thread_stop = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !thread_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let Ok(clone) = stream.try_clone() else {
+                                continue;
+                            };
+                            let mut reader = BufReader::new(clone);
+                            let mut request_line = String::new();
+                            if reader.read_line(&mut request_line).is_err() {
+                                continue;
+                            }
+                            let path = request_line
+                                .split_whitespace()
+                                .nth(1)
+                                .unwrap_or("/")
+                                .to_string();
+                            let mut content_length = 0usize;
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).is_err() {
+                                    break;
+                                }
+                                if line == "\r\n" || line == "\n" || line.is_empty() {
+                                    break;
+                                }
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if content_length > 0 {
+                                let mut body = vec![0u8; content_length];
+                                let _ = reader.read_exact(&mut body);
+                            }
+                            thread_paths
+                                .lock()
+                                .expect("grok cursor loopback paths")
+                                .push(path.clone());
+                            let body = if path.contains("GetCurrentPeriodUsage") {
+                                r#"{"planUsage":{"totalPercentUsed":23.0},"billingCycleEnd":"1787356800000"}"#
+                            } else if path.contains("GetPlanInfo") {
+                                r#"{"planInfo":{"includedUsagePeriod":"INCLUDED_USAGE_PERIOD_WEEKLY","includedUsageResetsAt":"1787356800000"}}"#
+                            } else {
+                                "{}"
+                            };
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                port,
+                paths,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn recorded_paths(&self) -> Vec<String> {
+            self.paths
+                .lock()
+                .expect("grok cursor loopback paths")
+                .clone()
+        }
+    }
+
+    impl Drop for GrokCursorLoopbackServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    struct GrokCursorLoopbackGuard;
+
+    impl GrokCursorLoopbackGuard {
+        fn start(port: u16) -> Self {
+            crate::http_client::set_test_origin_form_loopback_port(Some(port));
+            Self
+        }
+    }
+
+    impl Drop for GrokCursorLoopbackGuard {
+        fn drop(&mut self) {
+            crate::http_client::set_test_origin_form_loopback_port(None);
+        }
+    }
+
+    #[test]
+    fn grok_cursor_fetch_sends_current_period_usage_and_returns_a_window() {
+        let server = GrokCursorLoopbackServer::start();
+        let _guard = GrokCursorLoopbackGuard::start(server.port);
+        let creds = GrokTokenData {
+            access_token: "token".to_string(),
+            route: GrokAuthRoute::Cursor,
+            api_origin: None,
+        };
+        let data = fetch_grok_cursor_usage(&creds).expect("production Cursor fetch");
+        let paths = server.recorded_paths();
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.contains("GetCurrentPeriodUsage")),
+            "production Cursor fetch must send GetCurrentPeriodUsage: {paths:?}"
+        );
+        assert_eq!(data.windows.len(), 1);
+        assert_eq!(data.windows[0].percentage, 23.0);
+        assert!(
+            data.windows[0].resets_at.is_some(),
+            "production Cursor fetch must return a usable quota window"
+        );
+    }
+
     #[test]
     fn antigravity_slot_order_follows_the_unified_flag() {
         assert_eq!(

@@ -146,6 +146,10 @@ pub fn post_json_origin_form(
 ) -> Result<String, OriginFormError> {
     let target = parse_https_url(url)?;
     let request_bytes = build_origin_form_post_request(&target, headers, body.as_bytes())?;
+    #[cfg(test)]
+    if let Some(port) = test_origin_form_loopback_port() {
+        return post_json_origin_form_loopback_for_test(port, &request_bytes, timeout);
+    }
     let deadline = Instant::now() + timeout;
     let proxy = origin_form_proxy(url)?;
 
@@ -178,6 +182,48 @@ pub fn post_json_origin_form(
         })?;
 
     read_http_response(tls_stream, MAX_JSON_RESPONSE_BYTES as usize, Some(deadline))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ORIGIN_FORM_LOOPBACK: std::cell::Cell<Option<u16>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Direct the next origin-form posts on this thread to a loopback test server.
+///
+/// Production still builds the HTTPS origin-form request and still requires
+/// the Cursor allowlist. The override only replaces the TLS connect so a
+/// local server can observe the production send without relaxing allowlist
+/// or origin-form request construction.
+#[cfg(test)]
+pub(crate) fn set_test_origin_form_loopback_port(port: Option<u16>) {
+    TEST_ORIGIN_FORM_LOOPBACK.with(|slot| slot.set(port));
+}
+
+#[cfg(test)]
+fn test_origin_form_loopback_port() -> Option<u16> {
+    TEST_ORIGIN_FORM_LOOPBACK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn post_json_origin_form_loopback_for_test(
+    port: u16,
+    request_bytes: &[u8],
+    timeout: Duration,
+) -> Result<String, OriginFormError> {
+    let deadline = Instant::now() + timeout;
+    let mut stream = DeadlineStream::new(
+        connect_tcp_with_deadline("127.0.0.1", port, deadline)?,
+        deadline,
+    );
+    stream
+        .write_all(request_bytes)
+        .and_then(|()| stream.flush())
+        .map_err(|error| {
+            OriginFormError::Transport(format!("failed to send HTTPS request: {error}"))
+        })?;
+    read_http_response(stream, MAX_JSON_RESPONSE_BYTES as usize, Some(deadline))
 }
 
 /// Read and deserialize a JSON response with a hard limit on the decoded body.
