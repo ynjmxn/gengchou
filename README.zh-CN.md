@@ -16,7 +16,7 @@
 [![Release](https://img.shields.io/github/v/release/ynjmxn/gengchou)](https://github.com/ynjmxn/gengchou/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<img src=".github/readme/detail-popup-zh-dark.png" alt="深色主题详情弹窗：Claude 的 7 天窗口达 92% 被标记接近上限并高亮重置时间；Codex 51% 正常；Antigravity 空闲；Grok 计费周期已用 23%" width="400"> <img src=".github/readme/detail-popup-zh-light.png" alt="同一详情弹窗的浅色主题" width="400">
+<img src=".github/readme/detail-popup-zh-dark.png" alt="深色主题详情弹窗：Claude 带有红色警示条与接近上限标记，7 天窗口达 92%；Codex 51% 正常；Antigravity 空闲；Grok 23%" width="400"> <img src=".github/readme/detail-popup-zh-light.png" alt="同一详情弹窗的浅色主题" width="400">
 
 <sub>详情弹窗的深色和浅色主题，图中还展示了接近上限时的警示样式。</sub>
 

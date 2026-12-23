@@ -16,7 +16,7 @@
 [![Release](https://img.shields.io/github/v/release/ynjmxn/gengchou)](https://github.com/ynjmxn/gengchou/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<img src=".github/readme/detail-popup-en-dark.png" alt="Detail popup in dark theme: Claude flagged near its limit with the 7-day window at 92% and its reset time highlighted; Codex normal at 51%; Antigravity idle; Grok at 23% of its billing period" width="400"> <img src=".github/readme/detail-popup-en-light.png" alt="The same detail popup in light theme" width="400">
+<img src=".github/readme/detail-popup-en-dark.png" alt="Detail popup in dark theme: Claude flagged near its limit with a red warning bar and 7-day window at 92%; Codex normal at 51%; Antigravity idle; Grok at 23%" width="400"> <img src=".github/readme/detail-popup-en-light.png" alt="The same detail popup in light theme" width="400">
 
 <sub>The detail popup in dark and light — including what a near-limit warning looks like.</sub>
 
