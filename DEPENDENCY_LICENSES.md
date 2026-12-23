@@ -11,7 +11,7 @@ compiled Rust dependency graph.
 | [dirs](https://crates.io/crates/dirs/6.0.0) | 6.0.0 | MIT OR Apache-2.0 |
 | [dirs-sys](https://crates.io/crates/dirs-sys/0.5.0) | 0.5.0 | MIT OR Apache-2.0 |
 | [displaydoc](https://crates.io/crates/displaydoc/0.2.5) | 0.2.5 | MIT OR Apache-2.0 |
-| [form_urlencoded](https://crates.io/crates/form_urlencoded/1.2.2) | 1.2.2 | MIT OR Apache-2.0 |
+| [form_urlencoded](https://crates.io/crates/form_urlencoded/1.2.3) | 1.2.3 | MIT OR Apache-2.0 |
 | [icu_collections](https://crates.io/crates/icu_collections/2.1.1) | 2.1.1 | Unicode-3.0 |
 | [icu_locale_core](https://crates.io/crates/icu_locale_core/2.1.1) | 2.1.1 | Unicode-3.0 |
 | [icu_normalizer](https://crates.io/crates/icu_normalizer/2.1.1) | 2.1.1 | Unicode-3.0 |
@@ -36,7 +36,7 @@ compiled Rust dependency graph.
 | [serde](https://crates.io/crates/serde/1.0.228) | 1.0.228 | MIT OR Apache-2.0 |
 | [serde_core](https://crates.io/crates/serde_core/1.0.228) | 1.0.228 | MIT OR Apache-2.0 |
 | [serde_derive](https://crates.io/crates/serde_derive/1.0.228) | 1.0.228 | MIT OR Apache-2.0 |
-| [serde_json](https://crates.io/crates/serde_json/1.0.149) | 1.0.149 | MIT OR Apache-2.0 |
+| [serde_json](https://crates.io/crates/serde_json/1.0.157) | 1.0.157 | MIT OR Apache-2.0 |
 | [smallvec](https://crates.io/crates/smallvec/1.15.1) | 1.15.1 | MIT OR Apache-2.0 |
 | [stable_deref_trait](https://crates.io/crates/stable_deref_trait/1.2.1) | 1.2.1 | MIT OR Apache-2.0 |
 | [syn](https://crates.io/crates/syn/2.0.117) | 2.0.117 | MIT OR Apache-2.0 |
@@ -45,7 +45,7 @@ compiled Rust dependency graph.
 | [toml](https://crates.io/crates/toml/0.5.11) | 0.5.11 | MIT/Apache-2.0 |
 | [unicode-ident](https://crates.io/crates/unicode-ident/1.0.24) | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | [ureq](https://crates.io/crates/ureq/2.12.1) | 2.12.1 | MIT OR Apache-2.0 |
-| [url](https://crates.io/crates/url/2.5.8) | 2.5.8 | MIT OR Apache-2.0 |
+| [url](https://crates.io/crates/url/2.5.9) | 2.5.9 | MIT OR Apache-2.0 |
 | [utf8_iter](https://crates.io/crates/utf8_iter/1.0.4) | 1.0.4 | Apache-2.0 OR MIT |
 | [windows](https://crates.io/crates/windows/0.58.0) | 0.58.0 | MIT OR Apache-2.0 |
 | [windows_x86_64_msvc](https://crates.io/crates/windows_x86_64_msvc/0.52.6) | 0.52.6 | MIT OR Apache-2.0 |
@@ -72,7 +72,7 @@ compiled Rust dependency graph.
 
 ### License text 1
 
-Applies to: base64 0.22.1 (LICENSE-APACHE); displaydoc 0.2.5 (LICENSE-APACHE); form_urlencoded 1.2.2 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.1 (LICENSE-APACHE); log 0.4.29 (LICENSE-APACHE); once_cell 1.21.3 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); smallvec 1.15.1 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); toml 0.5.11 (LICENSE-APACHE); url 2.5.8 (LICENSE-APACHE)
+Applies to: base64 0.22.1 (LICENSE-APACHE); displaydoc 0.2.5 (LICENSE-APACHE); form_urlencoded 1.2.3 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.1 (LICENSE-APACHE); log 0.4.29 (LICENSE-APACHE); once_cell 1.21.3 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); smallvec 1.15.1 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); toml 0.5.11 (LICENSE-APACHE); url 2.5.9 (LICENSE-APACHE)
 
 ----- BEGIN LICENSE TEXT -----
                               Apache License
@@ -515,7 +515,7 @@ SOFTWARE.
 
 ### License text 5
 
-Applies to: displaydoc 0.2.5 (LICENSE-MIT); itoa 1.0.17 (LICENSE-MIT); once_cell 1.21.3 (LICENSE-MIT); proc-macro2 1.0.106 (LICENSE-MIT); quote 1.0.44 (LICENSE-MIT); serde 1.0.228 (LICENSE-MIT); serde_core 1.0.228 (LICENSE-MIT); serde_derive 1.0.228 (LICENSE-MIT); serde_json 1.0.149 (LICENSE-MIT); syn 2.0.117 (LICENSE-MIT); unicode-ident 1.0.24 (LICENSE-MIT); zmij 1.0.21 (LICENSE-MIT)
+Applies to: displaydoc 0.2.5 (LICENSE-MIT); itoa 1.0.17 (LICENSE-MIT); once_cell 1.21.3 (LICENSE-MIT); proc-macro2 1.0.106 (LICENSE-MIT); quote 1.0.44 (LICENSE-MIT); serde 1.0.228 (LICENSE-MIT); serde_core 1.0.228 (LICENSE-MIT); serde_derive 1.0.228 (LICENSE-MIT); serde_json 1.0.157 (LICENSE-MIT); syn 2.0.117 (LICENSE-MIT); unicode-ident 1.0.24 (LICENSE-MIT); zmij 1.0.21 (LICENSE-MIT)
 
 ----- BEGIN LICENSE TEXT -----
 Permission is hereby granted, free of charge, to any
@@ -545,7 +545,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License text 6
 
-Applies to: form_urlencoded 1.2.2 (LICENSE-MIT)
+Applies to: form_urlencoded 1.2.3 (LICENSE-MIT)
 
 ----- BEGIN LICENSE TEXT -----
 Copyright (c) 2013-2016 The rust-url developers
@@ -630,7 +630,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 ### License text 8
 
-Applies to: idna 1.1.0 (LICENSE-MIT); percent-encoding 2.3.2 (LICENSE-MIT); url 2.5.8 (LICENSE-MIT)
+Applies to: idna 1.1.0 (LICENSE-MIT); percent-encoding 2.3.2 (LICENSE-MIT); url 2.5.9 (LICENSE-MIT)
 
 ----- BEGIN LICENSE TEXT -----
 Copyright (c) 2013-2025 The rust-url developers
@@ -694,7 +694,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License text 10
 
-Applies to: itoa 1.0.17 (LICENSE-APACHE); proc-macro2 1.0.106 (LICENSE-APACHE); quote 1.0.44 (LICENSE-APACHE); serde 1.0.228 (LICENSE-APACHE); serde_core 1.0.228 (LICENSE-APACHE); serde_derive 1.0.228 (LICENSE-APACHE); serde_json 1.0.149 (LICENSE-APACHE); syn 2.0.117 (LICENSE-APACHE); unicode-ident 1.0.24 (LICENSE-APACHE)
+Applies to: itoa 1.0.17 (LICENSE-APACHE); proc-macro2 1.0.106 (LICENSE-APACHE); quote 1.0.44 (LICENSE-APACHE); serde 1.0.228 (LICENSE-APACHE); serde_core 1.0.228 (LICENSE-APACHE); serde_derive 1.0.228 (LICENSE-APACHE); serde_json 1.0.157 (LICENSE-APACHE); syn 2.0.117 (LICENSE-APACHE); unicode-ident 1.0.24 (LICENSE-APACHE)
 
 ----- BEGIN LICENSE TEXT -----
                               Apache License
