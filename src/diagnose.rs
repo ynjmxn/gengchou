@@ -308,6 +308,9 @@ fn timestamp() -> String {
 }
 
 pub fn log(message: impl AsRef<str>) {
+    let message = message.as_ref();
+    #[cfg(test)]
+    observe_log_for_test(message);
     let Some(state) = DIAGNOSE_STATE.get() else {
         return;
     };
@@ -315,8 +318,40 @@ pub fn log(message: impl AsRef<str>) {
         "[{} pid={}] {}\n",
         timestamp(),
         std::process::id(),
-        message.as_ref()
+        message
     ));
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LOG_CAPTURE: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn observe_log_for_test(message: &str) {
+    TEST_LOG_CAPTURE.with(|slot| {
+        if let Some(lines) = slot.borrow_mut().as_mut() {
+            lines.push(message.to_string());
+        }
+    });
+}
+
+/// Capture the text actually passed to [`log`] on this thread.
+///
+/// Tests must not initialize the user diagnostic file. Capture records logger
+/// input even when diagnostic state is unset, so a removed or reverted
+/// logger call cannot hide behind a side channel.
+#[cfg(test)]
+pub(crate) fn begin_test_log_capture() {
+    TEST_LOG_CAPTURE.with(|slot| {
+        *slot.borrow_mut() = Some(Vec::new());
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn take_test_log_capture() -> Vec<String> {
+    TEST_LOG_CAPTURE.with(|slot| slot.borrow_mut().take().unwrap_or_default())
 }
 
 pub fn log_error(context: &str, error: impl std::fmt::Display) {

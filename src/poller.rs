@@ -1133,12 +1133,13 @@ fn fetch_grok_usage(creds: &GrokTokenData) -> Result<UsageData, PollError> {
 }
 
 fn fetch_grok_xai_billing_usage(token: &str) -> Result<UsageData, PollError> {
-    let agent = build_agent_for_url(
-        GROK_BILLING_URL,
-        Duration::from_secs(GROK_REQUEST_TIMEOUT_SECS),
-    )?;
+    fetch_grok_xai_billing_usage_from_url(token, GROK_BILLING_URL)
+}
+
+fn fetch_grok_xai_billing_usage_from_url(token: &str, url: &str) -> Result<UsageData, PollError> {
+    let agent = grok_billing_http_agent(url)?;
     let resp = match agent
-        .get(GROK_BILLING_URL)
+        .get(url)
         .set("Authorization", &format!("Bearer {token}"))
         .set(GROK_TOKEN_AUTH_HEADER, GROK_TOKEN_AUTH_VALUE)
         .set("Accept", "application/json")
@@ -1172,6 +1173,30 @@ fn fetch_grok_xai_billing_usage(token: &str) -> Result<UsageData, PollError> {
         diagnose::log("Grok billing response did not contain a usable quota window");
         PollError::RequestFailed
     })
+}
+
+fn grok_billing_http_agent(url: &str) -> Result<ureq::Agent, PollError> {
+    #[cfg(test)]
+    {
+        if grok_billing_test_direct_agent_enabled() {
+            return Ok(ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(GROK_REQUEST_TIMEOUT_SECS))
+                .try_proxy_from_env(false)
+                .build());
+        }
+    }
+    build_agent_for_url(url, Duration::from_secs(GROK_REQUEST_TIMEOUT_SECS))
+}
+
+#[cfg(test)]
+thread_local! {
+    static GROK_BILLING_TEST_DIRECT_AGENT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn grok_billing_test_direct_agent_enabled() -> bool {
+    GROK_BILLING_TEST_DIRECT_AGENT.with(std::cell::Cell::get)
 }
 
 fn grok_billing_transport_diagnostic(error: &ureq::Error) -> String {
@@ -5419,6 +5444,158 @@ mod tests {
         );
         assert!(redacted.contains("Grok billing endpoint request failed"));
         assert!(redacted.contains("transport error kind="));
+    }
+
+    struct GrokBillingDiagnosticCapture;
+
+    impl GrokBillingDiagnosticCapture {
+        fn start() -> Self {
+            GROK_BILLING_TEST_DIRECT_AGENT.with(|flag| flag.set(true));
+            crate::diagnose::begin_test_log_capture();
+            Self
+        }
+
+        fn finish(self) -> Vec<String> {
+            let diagnostics = crate::diagnose::take_test_log_capture();
+            drop(self);
+            diagnostics
+        }
+    }
+
+    impl Drop for GrokBillingDiagnosticCapture {
+        fn drop(&mut self) {
+            GROK_BILLING_TEST_DIRECT_AGENT.with(|flag| flag.set(false));
+            let _ = crate::diagnose::take_test_log_capture();
+        }
+    }
+
+    fn read_http_request_headers(reader: &mut impl std::io::BufRead) {
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                break;
+            }
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn grok_billing_fetch_transport_diagnostic_omits_response_header_bytes() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const SYNTHETIC_HEADER: &str = "synthetic-grok-billing-header-9f3a";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind grok billing fetch malformed header server");
+        let port = listener
+            .local_addr()
+            .expect("grok billing fetch malformed header port")
+            .port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_accepted = accepted.clone();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener
+                .accept()
+                .expect("accept grok billing fetch malformed header client");
+            thread_accepted.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            read_http_request_headers(&mut reader);
+            let response = format!("HTTP/1.1 200 OK\r\nX-Synthetic: {SYNTHETIC_HEADER}");
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let url = format!("http://127.0.0.1:{port}/v1/billing");
+        let capture = GrokBillingDiagnosticCapture::start();
+        let result = fetch_grok_xai_billing_usage_from_url("token", &url);
+        let diagnostics = capture.finish();
+        let _ = thread.join();
+
+        assert!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            "production Grok billing fetch must reach the local malformed-header server"
+        );
+        assert!(
+            matches!(result, Err(PollError::NetworkUnavailable)),
+            "unterminated Grok billing headers must stay a transport failure"
+        );
+        let diagnostic = diagnostics.join("\n");
+        assert!(
+            !diagnostic.is_empty(),
+            "production Grok billing fetch must write a transport diagnostic"
+        );
+        let header_line = format!("X-Synthetic: {SYNTHETIC_HEADER}");
+        let leaked_bytes = format!("{:?}", header_line.as_bytes());
+        assert!(
+            !diagnostic.contains(SYNTHETIC_HEADER) && !diagnostic.contains(&leaked_bytes),
+            "production Grok billing transport diagnostic leaked header bytes: {diagnostic}"
+        );
+        assert!(diagnostic.contains("Grok billing endpoint request failed"));
+        assert!(diagnostic.contains("transport error kind="));
+    }
+
+    #[test]
+    fn grok_billing_fetch_parse_diagnostic_omits_mismatched_field_values() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const SYNTHETIC_VALUE: &str = "synthetic-grok-billing-9f3a";
+        let body = format!(r#"{{"config":{{"creditUsagePercent":"{SYNTHETIC_VALUE}"}}}}"#);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind grok billing fetch parse server");
+        let port = listener
+            .local_addr()
+            .expect("grok billing fetch parse port")
+            .port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_accepted = accepted.clone();
+        let thread_body = body.clone();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener
+                .accept()
+                .expect("accept grok billing fetch parse client");
+            thread_accepted.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            read_http_request_headers(&mut reader);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{thread_body}",
+                thread_body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let url = format!("http://127.0.0.1:{port}/v1/billing");
+        let capture = GrokBillingDiagnosticCapture::start();
+        let result = fetch_grok_xai_billing_usage_from_url("token", &url);
+        let diagnostics = capture.finish();
+        let _ = thread.join();
+
+        assert!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            "production Grok billing fetch must reach the local parse server"
+        );
+        assert!(
+            matches!(result, Err(PollError::RequestFailed)),
+            "Grok billing JSON type errors must stay a request failure"
+        );
+        let diagnostic = diagnostics.join("\n");
+        assert!(
+            !diagnostic.is_empty(),
+            "production Grok billing fetch must write a parse diagnostic"
+        );
+        assert!(
+            !diagnostic.contains(SYNTHETIC_VALUE),
+            "production Grok billing parse diagnostic leaked a response field value: {diagnostic}"
+        );
+        assert!(diagnostic.contains("unable to parse Grok billing response"));
+        assert!(diagnostic.contains("data error"));
+        assert!(diagnostic.contains("line "));
+        assert!(diagnostic.contains("column "));
     }
 
     #[test]
