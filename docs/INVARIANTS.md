@@ -38,6 +38,28 @@ identity, or release automation.
   a visible third answer that changes nothing, and default to it: dismissing a
   prompt is not a decision either way. Send a credential only to
   the provider that issued it.
+- Grok `auth.json` may contain both a usable Cursor session and leftover xAI
+  entries. Prefer `cursor::session`, or an entry whose `oidc_issuer` is
+  `https://cursor.com` with a non-empty `key`. Send that token only to a
+  Cursor HTTPS origin on the `cursor.sh` / `cursor.com` allowlist, using
+  Connect-JSON `GetCurrentPeriodUsage` (and `GetPlanInfo` when the period
+  window is needed). Cursor HTTPS requests through a proxy must use RFC 9112
+  origin-form. Without a usable Cursor session, keep the existing xAI issuer
+  selection and send that token only to the xAI billing endpoint. A Cursor
+  token must never be sent to `cli-chat-proxy.grok.com`.
+- Antigravity on Windows uses two Credential Manager slots. If
+  `%USERPROFILE%\.gemini\antigravity-unified-session` exists, read
+  `gemini:antigravity-unified` first and fall back to `gemini:antigravity`
+  only on `ERROR_NOT_FOUND`. Without the flag file, reverse that order. Only
+  `ERROR_NOT_FOUND` counts as a missing slot. Production quota requests go
+  only to `https://daily-cloudcode-pa.googleapis.com`, do not follow HTTP
+  redirects, and stop the quota fetch on 3xx without a later fallback request.
+  Unified sessions use `loadCodeAssist` and
+  `retrieveUserQuotaSummary`. Do not use `retrieveUserQuota` as the primary
+  quota path, and do not fall back to sandbox or `cloudcode-pa.googleapis.com`.
+  Antigravity JSON parse and transport diagnostics, and Grok billing JSON parse
+  and transport diagnostics, record only fixed error category or kind metadata,
+  never response field values or response-header bytes.
 - A missing credential is **Not detected**. A Windows-local credential source
   that is unreadable or malformed, and any credential the provider expires or
   rejects, is grouped as **Authentication failed**, because the user recovery

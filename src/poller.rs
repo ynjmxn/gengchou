@@ -34,17 +34,22 @@ const AUTH_CONFIRM_RETRY_DELAY_MS: u64 = 1_000;
 const CODEX_REQUEST_TIMEOUT_SECS: u64 = 10;
 const CODEX_RETRY_DELAY_MS: u64 = 1_000;
 const ANTIGRAVITY_REQUEST_TIMEOUT_SECS: u64 = 10;
+#[cfg(test)]
 const ANTIGRAVITY_FIVE_HOUR_RESET_GRACE_SECS: u64 = 15 * 60;
 pub(crate) const AUTH_REJECTION_RECHECK_MS: u32 = 15 * 60 * 1_000;
 const CODEX_KEYRING_SERVICE: &str = "Codex Auth";
 const ANTIGRAVITY_CREDENTIAL_TARGET: &str = "gemini:antigravity";
-const ANTIGRAVITY_USER_QUOTA_URL: &str =
-    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
-const ANTIGRAVITY_ENDPOINTS: &[&str] = &[
-    "https://daily-cloudcode-pa.googleapis.com",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com",
-    "https://cloudcode-pa.googleapis.com",
-];
+const ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET: &str = "gemini:antigravity-unified";
+const ANTIGRAVITY_UNIFIED_FLAG_NAME: &str = "antigravity-unified-session";
+/// Production quota host. Sandbox and `cloudcode-pa.googleapis.com` can
+/// report a full remaining quota for the same account, so they are never
+/// used as fallbacks.
+const ANTIGRAVITY_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
+const ANTIGRAVITY_LEGACY_USER_AGENT: &str = "antigravity";
+const ANTIGRAVITY_UNIFIED_CONSUMER_USER_AGENT: &str =
+    "antigravity/cli/1.6.2 (os_type=windows; arch=amd64; aidev_client; cl=1050352594; auth_method=consumer)";
+const ANTIGRAVITY_UNIFIED_DEFAULT_USER_AGENT: &str =
+    "antigravity/cli/1.6.2 (os_type=windows; arch=amd64; aidev_client; cl=1050352594)";
 /// grok CLI's own billing endpoint. Not part of the documented xAI API - the
 /// CLI uses it to render its `/usage` view - so treat a shape change as a
 /// normal provider outage rather than a bug in the response parser.
@@ -59,6 +64,11 @@ const GROK_REQUEST_TIMEOUT_SECS: u64 = 15;
 /// issuers under xAI's own domain may have their token sent to xAI.
 const GROK_ISSUER_HOST_SUFFIX: &str = ".x.ai";
 const GROK_PREFERRED_ISSUER_PREFIX: &str = "https://auth.x.ai::";
+const GROK_CURSOR_SESSION_KEY: &str = "cursor::session";
+const GROK_CURSOR_OIDC_ISSUER: &str = "https://cursor.com";
+const GROK_DEFAULT_CURSOR_API_ORIGIN: &str = "https://api2.cursor.sh";
+const GROK_CURSOR_USAGE_PATH: &str = "/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+const GROK_CURSOR_PLAN_PATH: &str = "/aiserver.v1.DashboardService/GetPlanInfo";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollError {
@@ -201,15 +211,34 @@ struct CodexRateLimitWindow {
 #[derive(Deserialize)]
 struct AntigravityAuthFile {
     token: AntigravityTokenData,
+    #[serde(default)]
+    unified: Option<serde_json::Value>,
+    #[serde(default)]
+    auth_method: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct AntigravityTokenData {
     access_token: String,
 }
 
+#[derive(Clone)]
+struct AntigravityCredential {
+    access_token: String,
+    is_unified: bool,
+    auth_method: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrokAuthRoute {
+    Cursor,
+    Xai,
+}
+
 struct GrokTokenData {
     access_token: String,
+    route: GrokAuthRoute,
+    api_origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -273,12 +302,14 @@ struct AntigravityQuotaInfo {
     reset_time: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct AntigravityUserQuotaResponse {
     #[serde(default)]
     buckets: Vec<AntigravityUserQuotaBucket>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct AntigravityUserQuotaBucket {
     #[serde(rename = "modelId")]
@@ -1041,7 +1072,7 @@ fn poll_antigravity() -> Result<UsageData, PollError> {
         return Err(PollError::AuthRequired);
     }
 
-    match fetch_antigravity_usage(&creds.access_token) {
+    match fetch_antigravity_usage(&creds) {
         Ok(data) => {
             clear_auth_rejection(&ANTIGRAVITY_AUTH_REJECTION);
             Ok(data)
@@ -1081,7 +1112,7 @@ fn poll_grok() -> Result<UsageData, PollError> {
         return Err(PollError::AuthRequired);
     }
 
-    match fetch_grok_usage(&creds.access_token) {
+    match fetch_grok_usage(&creds) {
         Ok(data) => {
             clear_auth_rejection(&GROK_AUTH_REJECTION);
             Ok(data)
@@ -1094,7 +1125,14 @@ fn poll_grok() -> Result<UsageData, PollError> {
     }
 }
 
-fn fetch_grok_usage(token: &str) -> Result<UsageData, PollError> {
+fn fetch_grok_usage(creds: &GrokTokenData) -> Result<UsageData, PollError> {
+    match creds.route {
+        GrokAuthRoute::Cursor => fetch_grok_cursor_usage(creds),
+        GrokAuthRoute::Xai => fetch_grok_xai_billing_usage(&creds.access_token),
+    }
+}
+
+fn fetch_grok_xai_billing_usage(token: &str) -> Result<UsageData, PollError> {
     let agent = build_agent_for_url(
         GROK_BILLING_URL,
         Duration::from_secs(GROK_REQUEST_TIMEOUT_SECS),
@@ -1116,13 +1154,13 @@ fn fetch_grok_usage(token: &str) -> Result<UsageData, PollError> {
             ));
         }
         Err(error) => {
-            diagnose::log_error("Grok billing endpoint request failed", error);
+            diagnose::log(grok_billing_transport_diagnostic(&error));
             return Err(PollError::NetworkUnavailable);
         }
     };
 
     let response: GrokBillingResponse =
-        match crate::http_client::response_json_limited(resp, "Grok billing response") {
+        match crate::http_client::response_json_limited_redacted(resp, "Grok billing response") {
             Ok(response) => response,
             Err(error) => {
                 diagnose::log_error("unable to parse Grok billing response", error);
@@ -1134,6 +1172,76 @@ fn fetch_grok_usage(token: &str) -> Result<UsageData, PollError> {
         diagnose::log("Grok billing response did not contain a usable quota window");
         PollError::RequestFailed
     })
+}
+
+fn grok_billing_transport_diagnostic(error: &ureq::Error) -> String {
+    format!(
+        "Grok billing endpoint request failed: {}",
+        crate::http_client::redacted_ureq_transport_error(error)
+    )
+}
+
+fn fetch_grok_cursor_usage(creds: &GrokTokenData) -> Result<UsageData, PollError> {
+    let origin = creds
+        .api_origin
+        .as_deref()
+        .unwrap_or(GROK_DEFAULT_CURSOR_API_ORIGIN);
+    let usage_url = grok_cursor_endpoint(origin, GROK_CURSOR_USAGE_PATH)?;
+    let usage_body = grok_cursor_post(&usage_url, &creds.access_token)?;
+    let current = parse_grok_cursor_current_period_usage(&usage_body).ok_or_else(|| {
+        diagnose::log("Grok Cursor usage response did not contain a usable quota window");
+        PollError::RequestFailed
+    })?;
+
+    let plan_url = grok_cursor_endpoint(origin, GROK_CURSOR_PLAN_PATH)?;
+    let plan = match grok_cursor_post(&plan_url, &creds.access_token) {
+        Ok(body) => parse_grok_cursor_plan_info(&body),
+        Err(error @ (PollError::AuthRequired | PollError::AuthForbidden)) => return Err(error),
+        Err(_) => None,
+    };
+
+    grok_usage_from_cursor(current, plan).ok_or_else(|| {
+        diagnose::log("Grok Cursor usage response did not contain a usable reset time");
+        PollError::RequestFailed
+    })
+}
+
+fn grok_cursor_endpoint(origin: &str, path: &str) -> Result<String, PollError> {
+    let origin = parse_grok_cursor_api_origin(origin).ok_or_else(|| {
+        diagnose::log("Grok Cursor api_origin is outside the HTTPS allowlist");
+        PollError::CredentialUnusable
+    })?;
+    Ok(format!("{origin}{path}"))
+}
+
+fn grok_cursor_post(url: &str, token: &str) -> Result<String, PollError> {
+    if !grok_cursor_https_endpoint_allowed(url) {
+        diagnose::log("Grok Cursor endpoint is outside the HTTPS allowlist");
+        return Err(PollError::CredentialUnusable);
+    }
+    let auth_header = format!("Bearer {token}");
+    match crate::http_client::post_json_origin_form(
+        url,
+        &[
+            ("Authorization", auth_header.as_str()),
+            ("Content-Type", "application/json"),
+            ("Connect-Protocol-Version", "1"),
+            ("Accept", "application/json"),
+            ("User-Agent", "gengchou"),
+        ],
+        "{}",
+        Duration::from_secs(GROK_REQUEST_TIMEOUT_SECS),
+    ) {
+        Ok(body) => Ok(body),
+        Err(crate::http_client::OriginFormError::HttpStatus(code)) => {
+            diagnose::log(format!("Grok Cursor endpoint returned HTTP status {code}"));
+            Err(classify_http_status(code, None))
+        }
+        Err(crate::http_client::OriginFormError::Transport(error)) => {
+            diagnose::log_error("Grok Cursor endpoint request failed", error);
+            Err(PollError::NetworkUnavailable)
+        }
+    }
 }
 
 /// Turn one billing period into the single window Grok reports.
@@ -1199,6 +1307,119 @@ fn grok_used_percent(
         }
         _ => Some(0.0),
     }
+}
+
+#[derive(Clone, Copy)]
+struct GrokCursorCurrentUsage {
+    percent: f64,
+    billing_cycle_end_unix: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct GrokCursorPlanInfo {
+    weekly: bool,
+    monthly: bool,
+    included_usage_resets_at_unix: Option<u64>,
+    billing_cycle_end_unix: Option<u64>,
+}
+
+fn parse_grok_cursor_current_period_usage(text: &str) -> Option<GrokCursorCurrentUsage> {
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    let plan_usage = root.get("planUsage")?.as_object()?;
+    let percent = if let Some(raw) = plan_usage
+        .get("totalPercentUsed")
+        .filter(|value| !value.is_null())
+    {
+        let percent = raw.as_f64()?;
+        (percent.is_finite() && (0.0..=100.0).contains(&percent)).then_some(percent)?
+    } else {
+        let limit = plan_usage
+            .get("limit")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)?;
+        let spend = plan_usage
+            .get("includedSpend")
+            .and_then(serde_json::Value::as_f64)?;
+        if !spend.is_finite() || spend < 0.0 {
+            return None;
+        }
+        (spend / limit * 100.0).clamp(0.0, 100.0)
+    };
+    Some(GrokCursorCurrentUsage {
+        percent,
+        billing_cycle_end_unix: json_unix_ms_to_secs(root.get("billingCycleEnd")),
+    })
+}
+
+fn parse_grok_cursor_plan_info(text: &str) -> Option<GrokCursorPlanInfo> {
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    let plan_info = root.get("planInfo")?.as_object()?;
+    let period = plan_info
+        .get("includedUsagePeriod")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim);
+    Some(GrokCursorPlanInfo {
+        weekly: period == Some("INCLUDED_USAGE_PERIOD_WEEKLY"),
+        monthly: period == Some("INCLUDED_USAGE_PERIOD_MONTHLY"),
+        included_usage_resets_at_unix: json_unix_ms_to_secs(plan_info.get("includedUsageResetsAt")),
+        billing_cycle_end_unix: json_unix_ms_to_secs(plan_info.get("billingCycleEnd")),
+    })
+}
+
+fn grok_usage_from_cursor(
+    current: GrokCursorCurrentUsage,
+    plan: Option<GrokCursorPlanInfo>,
+) -> Option<UsageData> {
+    let (resets_at_unix, duration_seconds, source_label) = match plan {
+        Some(plan) if plan.weekly => (
+            plan.included_usage_resets_at_unix
+                .or(current.billing_cycle_end_unix)?,
+            Some(ONE_WEEK_SECONDS),
+            None,
+        ),
+        Some(plan) if plan.monthly => (
+            current
+                .billing_cycle_end_unix
+                .or(plan.billing_cycle_end_unix)?,
+            Some(30 * ONE_DAY_SECONDS),
+            None,
+        ),
+        Some(plan) => (
+            current
+                .billing_cycle_end_unix
+                .or(plan.billing_cycle_end_unix)
+                .or(plan.included_usage_resets_at_unix)?,
+            None,
+            Some("period".to_string()),
+        ),
+        None => (
+            current.billing_cycle_end_unix?,
+            None,
+            Some("period".to_string()),
+        ),
+    };
+    Some(UsageData::from_windows(vec![UsageWindow::new(
+        current.percent,
+        unix_to_system_time(Some(resets_at_unix as i64)),
+        duration_seconds,
+    )
+    .with_source_label(source_label)]))
+}
+
+fn json_unix_ms_to_secs(value: Option<&serde_json::Value>) -> Option<u64> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    let millis = if let Some(number) = value.as_u64() {
+        number
+    } else if let Some(number) = value.as_i64() {
+        u64::try_from(number).ok()?
+    } else {
+        value.as_str()?.trim().parse::<u64>().ok()?
+    };
+    let seconds = millis / 1_000;
+    (seconds > 0).then_some(seconds)
 }
 
 fn auth_rejection_is_backed_off(
@@ -1760,11 +1981,57 @@ fn codex_tokens_from_auth_json(content: &str) -> Option<CodexTokenData> {
         .filter(|tokens| !tokens.access_token.is_empty())
 }
 
-fn antigravity_token_from_auth_json(content: &str) -> Option<AntigravityTokenData> {
-    serde_json::from_str::<AntigravityAuthFile>(content)
-        .ok()
-        .map(|auth| auth.token)
-        .filter(|token| !token.access_token.is_empty())
+fn antigravity_token_from_auth_json(content: &str) -> Option<AntigravityCredential> {
+    let auth = serde_json::from_str::<AntigravityAuthFile>(content).ok()?;
+    let access_token = auth.token.access_token.trim().to_string();
+    if access_token.is_empty() {
+        return None;
+    }
+    let is_unified = matches!(auth.unified, Some(serde_json::Value::Bool(true)));
+    let auth_method = auth
+        .auth_method
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|method| !method.is_empty())
+        .map(str::to_ascii_lowercase);
+    Some(AntigravityCredential {
+        access_token,
+        is_unified,
+        auth_method,
+    })
+}
+
+fn antigravity_unified_flag_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".gemini").join(ANTIGRAVITY_UNIFIED_FLAG_NAME))
+}
+
+fn antigravity_unified_flag_present() -> LocalCredential<bool> {
+    let Some(path) = antigravity_unified_flag_path() else {
+        return LocalCredential::Usable(false);
+    };
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => LocalCredential::Usable(true),
+        Ok(_) => LocalCredential::Unusable,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            LocalCredential::Usable(false)
+        }
+        Err(_) => LocalCredential::Unusable,
+    }
+}
+
+fn antigravity_slot_order(unified_flag: bool) -> (&'static str, &'static str) {
+    if unified_flag {
+        (
+            ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET,
+            ANTIGRAVITY_CREDENTIAL_TARGET,
+        )
+    } else {
+        (
+            ANTIGRAVITY_CREDENTIAL_TARGET,
+            ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET,
+        )
+    }
 }
 
 fn read_codex_credentials_from_wsl(distros: &[String]) -> Option<CodexTokenData> {
@@ -1783,7 +2050,7 @@ fn read_codex_credentials_from_wsl(distros: &[String]) -> Option<CodexTokenData>
     None
 }
 
-fn read_antigravity_credentials_from_wsl(distros: &[String]) -> Option<AntigravityTokenData> {
+fn read_antigravity_credentials_from_wsl(distros: &[String]) -> Option<AntigravityCredential> {
     for distro in distros {
         let Some(bytes) = read_wsl_script_output(distro, WSL_ANTIGRAVITY_CREDENTIAL_SCRIPT) else {
             continue;
@@ -2197,115 +2464,143 @@ fn codex_usage_window(window: &CodexRateLimitWindow, fallback_label: &str) -> Op
     )
 }
 
-fn antigravity_credential_watch_signature() -> String {
-    let Some(content) = read_windows_generic_credential(ANTIGRAVITY_CREDENTIAL_TARGET) else {
-        return format!("{ANTIGRAVITY_CREDENTIAL_TARGET}|missing");
-    };
-    content_watch_signature(ANTIGRAVITY_CREDENTIAL_TARGET, content.as_bytes())
+fn antigravity_slot_watch_signature(target: &str) -> String {
+    match read_windows_generic_credential_classified(target) {
+        LocalCredential::Usable(content) => content_watch_signature(target, content.as_bytes()),
+        LocalCredential::Unusable => format!("{target}|unusable"),
+        LocalCredential::Missing => format!("{target}|missing"),
+    }
 }
 
-fn fetch_antigravity_usage(token: &str) -> Result<UsageData, PollError> {
-    let mut errors = Vec::new();
+fn antigravity_credential_watch_signature() -> String {
+    let flag = match antigravity_unified_flag_present() {
+        LocalCredential::Usable(true) => "flag|present",
+        LocalCredential::Usable(false) => "flag|absent",
+        _ => "flag|unusable",
+    };
+    format!(
+        "{flag};{};{}",
+        antigravity_slot_watch_signature(ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET),
+        antigravity_slot_watch_signature(ANTIGRAVITY_CREDENTIAL_TARGET)
+    )
+}
 
-    for base_url in ANTIGRAVITY_ENDPOINTS {
-        match fetch_antigravity_usage_from_endpoint(base_url, token) {
-            Ok(data) => return Ok(data),
-            Err(error) => errors.push(error),
+fn antigravity_request_headers(
+    creds: &AntigravityCredential,
+) -> (&'static str, Option<&'static str>) {
+    if !creds.is_unified {
+        return (ANTIGRAVITY_LEGACY_USER_AGENT, None);
+    }
+    match creds.auth_method.as_deref() {
+        Some("consumer") => (ANTIGRAVITY_UNIFIED_CONSUMER_USER_AGENT, Some("consumer")),
+        _ => (ANTIGRAVITY_UNIFIED_DEFAULT_USER_AGENT, None),
+    }
+}
+
+fn apply_antigravity_headers(
+    request: ureq::Request,
+    token: &str,
+    creds: &AntigravityCredential,
+) -> ureq::Request {
+    let (user_agent, track) = antigravity_request_headers(creds);
+    let mut request = request
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Type", "application/json")
+        .set("User-Agent", user_agent);
+    if let Some(track) = track {
+        request = request.set("X-Aicode-Account-Track", track);
+    }
+    request
+}
+
+fn fetch_antigravity_usage(creds: &AntigravityCredential) -> Result<UsageData, PollError> {
+    fetch_antigravity_usage_from_endpoint(ANTIGRAVITY_ENDPOINT, creds)
+}
+
+fn build_antigravity_agent_for_url(url: &str, timeout: Duration) -> Result<ureq::Agent, PollError> {
+    crate::http_client::build_agent_without_redirects(url, timeout).map_err(|error| {
+        diagnose::log_error("unable to initialize Antigravity HTTP client", error);
+        PollError::NetworkUnavailable
+    })
+}
+
+#[derive(Debug)]
+enum AntigravityCallFailure {
+    Redirect,
+    Failed(PollError),
+}
+
+impl From<AntigravityCallFailure> for PollError {
+    fn from(error: AntigravityCallFailure) -> Self {
+        match error {
+            AntigravityCallFailure::Redirect => PollError::RequestFailed,
+            AntigravityCallFailure::Failed(error) => error,
         }
     }
+}
 
-    Err(aggregate_poll_errors(&errors))
+fn antigravity_http_response(
+    endpoint: &str,
+    result: Result<ureq::Response, ureq::Error>,
+) -> Result<ureq::Response, AntigravityCallFailure> {
+    match result {
+        Ok(response) if (300..400).contains(&response.status()) => {
+            let _ = http_status_poll_error(endpoint, response.status(), &response);
+            Err(AntigravityCallFailure::Redirect)
+        }
+        Ok(response) => Ok(response),
+        Err(ureq::Error::Status(code, response)) => Err(AntigravityCallFailure::Failed(
+            http_status_poll_error(endpoint, code, &response),
+        )),
+        Err(error) => {
+            diagnose::log(format!(
+                "{endpoint} request failed: {}",
+                crate::http_client::redacted_ureq_transport_error(&error)
+            ));
+            Err(AntigravityCallFailure::Failed(
+                PollError::NetworkUnavailable,
+            ))
+        }
+    }
 }
 
 fn fetch_antigravity_usage_from_endpoint(
     base_url: &str,
-    token: &str,
+    creds: &AntigravityCredential,
 ) -> Result<UsageData, PollError> {
-    let agent = build_agent_for_url(
+    let agent = build_antigravity_agent_for_url(
         base_url,
         Duration::from_secs(ANTIGRAVITY_REQUEST_TIMEOUT_SECS),
     )?;
-    let project = fetch_antigravity_project(&agent, base_url, token)?;
+    let project = fetch_antigravity_project(&agent, base_url, creds)?;
+    if creds.is_unified {
+        return fetch_antigravity_quota_summary(&agent, base_url, creds, project.as_deref())
+            .map_err(PollError::from);
+    }
     if let Some(project) = project.as_deref() {
-        let per_model = match fetch_antigravity_user_quota(&agent, token, project) {
-            Ok(data) if !data.is_empty() => Some(data),
-            Ok(_) => None,
-            Err(error) => {
-                diagnose::log(format!(
-                    "Antigravity retrieveUserQuota unavailable; continuing with weekly summary: {error:?}"
-                ));
-                None
-            }
-        };
-        let summary = match fetch_antigravity_quota_summary(&agent, base_url, token, project) {
-            Ok(data) if !data.is_empty() => Some(data),
-            Ok(_) => None,
-            Err(error) => {
+        match fetch_antigravity_quota_summary(&agent, base_url, creds, Some(project)) {
+            Ok(data) if !data.is_empty() => return Ok(data),
+            Ok(_) => {}
+            Err(AntigravityCallFailure::Redirect) => return Err(PollError::RequestFailed),
+            Err(AntigravityCallFailure::Failed(
+                error @ (PollError::AuthRequired | PollError::AuthForbidden),
+            )) => return Err(error),
+            Err(AntigravityCallFailure::Failed(error)) => {
                 diagnose::log(format!(
                     "Antigravity retrieveUserQuotaSummary unavailable; continuing with per-model quota: {error:?}"
                 ));
-                None
             }
-        };
-
-        if let Some(data) = merge_antigravity_usage_sources(per_model, summary) {
-            return Ok(data);
         }
     }
 
-    let window = fetch_antigravity_model_quota(&agent, base_url, token, project.as_deref())?;
+    let window = fetch_antigravity_model_quota(&agent, base_url, creds, project.as_deref())?;
     Ok(UsageData::from_windows(vec![window]))
-}
-
-fn fetch_antigravity_user_quota(
-    agent: &ureq::Agent,
-    token: &str,
-    project: &str,
-) -> Result<UsageData, PollError> {
-    let body = serde_json::json!({ "project": project });
-
-    let resp = match agent
-        .post(ANTIGRAVITY_USER_QUOTA_URL)
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "antigravity")
-        .send_json(&body)
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(code, response)) => {
-            return Err(http_status_poll_error(
-                "Antigravity retrieveUserQuota",
-                code,
-                &response,
-            ));
-        }
-        Err(error) => {
-            diagnose::log_error("Antigravity retrieveUserQuota request failed", error);
-            return Err(PollError::NetworkUnavailable);
-        }
-    };
-
-    let response: AntigravityUserQuotaResponse = match crate::http_client::response_json_limited(
-        resp,
-        "Antigravity retrieveUserQuota response",
-    ) {
-        Ok(response) => response,
-        Err(error) => {
-            diagnose::log_error(
-                "unable to parse Antigravity retrieveUserQuota response",
-                error,
-            );
-            return Err(PollError::RequestFailed);
-        }
-    };
-
-    Ok(antigravity_usage_from_user_quota(response).unwrap_or_default())
 }
 
 fn fetch_antigravity_project(
     agent: &ureq::Agent,
     base_url: &str,
-    token: &str,
+    creds: &AntigravityCredential,
 ) -> Result<Option<String>, PollError> {
     let body = serde_json::json!({
         "metadata": {
@@ -2313,28 +2608,18 @@ fn fetch_antigravity_project(
         }
     });
 
-    let resp = match agent
-        .post(&format!("{base_url}/v1internal:loadCodeAssist"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "antigravity")
-        .send_json(&body)
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(code, response)) => {
-            return Err(http_status_poll_error(
-                "Antigravity loadCodeAssist",
-                code,
-                &response,
-            ));
-        }
-        Err(error) => {
-            diagnose::log_error("Antigravity loadCodeAssist request failed", error);
-            return Err(PollError::NetworkUnavailable);
-        }
-    };
+    let resp = antigravity_http_response(
+        "Antigravity loadCodeAssist",
+        apply_antigravity_headers(
+            agent.post(&format!("{base_url}/v1internal:loadCodeAssist")),
+            &creds.access_token,
+            creds,
+        )
+        .send_json(&body),
+    )
+    .map_err(PollError::from)?;
 
-    let response: AntigravityLoadResponse = match crate::http_client::response_json_limited(
+    let response: AntigravityLoadResponse = match crate::http_client::response_json_limited_redacted(
         resp,
         "Antigravity loadCodeAssist response",
     ) {
@@ -2351,7 +2636,7 @@ fn fetch_antigravity_project(
 fn fetch_antigravity_model_quota(
     agent: &ureq::Agent,
     base_url: &str,
-    token: &str,
+    creds: &AntigravityCredential,
     project: Option<&str>,
 ) -> Result<UsageWindow, PollError> {
     let body = match project {
@@ -2359,40 +2644,31 @@ fn fetch_antigravity_model_quota(
         None => serde_json::json!({}),
     };
 
-    let resp = match agent
-        .post(&format!("{base_url}/v1internal:fetchAvailableModels"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "antigravity")
-        .send_json(&body)
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(code, response)) => {
-            return Err(http_status_poll_error(
-                "Antigravity fetchAvailableModels",
-                code,
-                &response,
-            ));
-        }
-        Err(error) => {
-            diagnose::log_error("Antigravity fetchAvailableModels request failed", error);
-            return Err(PollError::NetworkUnavailable);
-        }
-    };
+    let resp = antigravity_http_response(
+        "Antigravity fetchAvailableModels",
+        apply_antigravity_headers(
+            agent.post(&format!("{base_url}/v1internal:fetchAvailableModels")),
+            &creds.access_token,
+            creds,
+        )
+        .send_json(&body),
+    )
+    .map_err(PollError::from)?;
 
-    let response: AntigravityModelsResponse = match crate::http_client::response_json_limited(
-        resp,
-        "Antigravity fetchAvailableModels response",
-    ) {
-        Ok(response) => response,
-        Err(error) => {
-            diagnose::log_error(
-                "unable to parse Antigravity fetchAvailableModels response",
-                error,
-            );
-            return Err(PollError::RequestFailed);
-        }
-    };
+    let response: AntigravityModelsResponse =
+        match crate::http_client::response_json_limited_redacted(
+            resp,
+            "Antigravity fetchAvailableModels response",
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                diagnose::log_error(
+                    "unable to parse Antigravity fetchAvailableModels response",
+                    error,
+                );
+                return Err(PollError::RequestFailed);
+            }
+        };
 
     best_antigravity_section(response.models.into_iter().filter_map(|(model, info)| {
         let quota = info.quota_info?;
@@ -2407,47 +2683,41 @@ fn fetch_antigravity_model_quota(
 fn fetch_antigravity_quota_summary(
     agent: &ureq::Agent,
     base_url: &str,
-    token: &str,
-    project: &str,
-) -> Result<UsageData, PollError> {
-    let body = serde_json::json!({ "project": project });
-
-    let resp = match agent
-        .post(&format!("{base_url}/v1internal:retrieveUserQuotaSummary"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "antigravity")
-        .send_json(&body)
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(code, response)) => {
-            return Err(http_status_poll_error(
-                "Antigravity retrieveUserQuotaSummary",
-                code,
-                &response,
-            ));
-        }
-        Err(error) => {
-            diagnose::log_error("Antigravity retrieveUserQuotaSummary request failed", error);
-            return Err(PollError::NetworkUnavailable);
-        }
+    creds: &AntigravityCredential,
+    project: Option<&str>,
+) -> Result<UsageData, AntigravityCallFailure> {
+    let body = match project {
+        Some(project) => serde_json::json!({ "project": project }),
+        None => serde_json::json!({}),
     };
 
-    let response: AntigravityQuotaSummaryResponse = match crate::http_client::response_json_limited(
-        resp,
-        "Antigravity retrieveUserQuotaSummary response",
-    ) {
-        Ok(response) => response,
-        Err(error) => {
-            diagnose::log_error(
-                "unable to parse Antigravity retrieveUserQuotaSummary response",
-                error,
-            );
-            return Err(PollError::RequestFailed);
-        }
-    };
+    let resp = antigravity_http_response(
+        "Antigravity retrieveUserQuotaSummary",
+        apply_antigravity_headers(
+            agent.post(&format!("{base_url}/v1internal:retrieveUserQuotaSummary")),
+            &creds.access_token,
+            creds,
+        )
+        .send_json(&body),
+    )?;
 
-    antigravity_usage_from_summary(response).ok_or(PollError::RequestFailed)
+    let response: AntigravityQuotaSummaryResponse =
+        match crate::http_client::response_json_limited_redacted(
+            resp,
+            "Antigravity retrieveUserQuotaSummary response",
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                diagnose::log_error(
+                    "unable to parse Antigravity retrieveUserQuotaSummary response",
+                    error,
+                );
+                return Err(AntigravityCallFailure::Failed(PollError::RequestFailed));
+            }
+        };
+
+    antigravity_usage_from_summary(response)
+        .ok_or(AntigravityCallFailure::Failed(PollError::RequestFailed))
 }
 
 fn antigravity_section_from_quota(quota: AntigravityQuotaInfo) -> Option<UsageWindow> {
@@ -2459,10 +2729,7 @@ fn antigravity_section_from_quota(quota: AntigravityQuotaInfo) -> Option<UsageWi
     ))
 }
 
-fn antigravity_usage_from_user_quota(response: AntigravityUserQuotaResponse) -> Option<UsageData> {
-    antigravity_usage_from_user_quota_at(response, SystemTime::now())
-}
-
+#[cfg(test)]
 fn antigravity_usage_from_user_quota_at(
     response: AntigravityUserQuotaResponse,
     now: SystemTime,
@@ -2491,6 +2758,7 @@ fn antigravity_usage_from_user_quota_at(
     Some(UsageData::from_windows(vec![window]))
 }
 
+#[cfg(test)]
 fn is_plausible_antigravity_five_hour_reset(resets_at: SystemTime, now: SystemTime) -> bool {
     let Ok(remaining) = resets_at.duration_since(now) else {
         return false;
@@ -2500,6 +2768,7 @@ fn is_plausible_antigravity_five_hour_reset(resets_at: SystemTime, now: SystemTi
             <= Duration::from_secs(FIVE_HOURS_SECONDS + ANTIGRAVITY_FIVE_HOUR_RESET_GRACE_SECS)
 }
 
+#[cfg(test)]
 fn merge_antigravity_usage_sources(
     per_model: Option<UsageData>,
     summary: Option<UsageData>,
@@ -3192,27 +3461,57 @@ fn read_codex_credentials() -> LocalCredential<CodexTokenData> {
         .or_else_wsl(|| read_codex_credentials_from_wsl(&list_running_wsl_distros()))
 }
 
-fn read_windows_antigravity_credentials() -> LocalCredential<AntigravityTokenData> {
-    match read_windows_generic_credential_classified(ANTIGRAVITY_CREDENTIAL_TARGET) {
-        LocalCredential::Usable(content) => match antigravity_token_from_auth_json(&content) {
-            Some(tokens) => LocalCredential::Usable(tokens),
-            None => {
-                diagnose::log("Antigravity credentials in the Windows keyring could not be parsed");
-                LocalCredential::Unusable
+fn parse_antigravity_slot(target: &str, content: &str) -> LocalCredential<AntigravityCredential> {
+    match antigravity_token_from_auth_json(content) {
+        Some(mut tokens) => {
+            if target == ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET {
+                tokens.is_unified = true;
             }
-        },
-        LocalCredential::Unusable => LocalCredential::Unusable,
-        LocalCredential::Missing => {
-            diagnose::log(format!(
-                "no Windows credential entry {ANTIGRAVITY_CREDENTIAL_TARGET}"
-            ));
-            LocalCredential::Missing
+            LocalCredential::Usable(tokens)
+        }
+        None => {
+            diagnose::log("Antigravity credentials in the Windows keyring could not be parsed");
+            LocalCredential::Unusable
         }
     }
 }
 
+fn read_windows_antigravity_slot(target: &str) -> LocalCredential<AntigravityCredential> {
+    match read_windows_generic_credential_classified(target) {
+        LocalCredential::Usable(content) => parse_antigravity_slot(target, &content),
+        LocalCredential::Unusable => LocalCredential::Unusable,
+        LocalCredential::Missing => LocalCredential::Missing,
+    }
+}
+
+fn read_windows_antigravity_credentials() -> LocalCredential<AntigravityCredential> {
+    let unified_flag = match antigravity_unified_flag_present() {
+        LocalCredential::Usable(flag) => flag,
+        LocalCredential::Unusable => {
+            diagnose::log("Antigravity unified session flag exists but could not be read");
+            return LocalCredential::Unusable;
+        }
+        LocalCredential::Missing => false,
+    };
+    let (primary, fallback) = antigravity_slot_order(unified_flag);
+    match read_windows_antigravity_slot(primary) {
+        LocalCredential::Usable(tokens) => LocalCredential::Usable(tokens),
+        LocalCredential::Unusable => LocalCredential::Unusable,
+        LocalCredential::Missing => match read_windows_antigravity_slot(fallback) {
+            LocalCredential::Usable(tokens) => LocalCredential::Usable(tokens),
+            LocalCredential::Unusable => LocalCredential::Unusable,
+            LocalCredential::Missing => {
+                diagnose::log(format!(
+                    "no Windows credential entry {primary} or {fallback}"
+                ));
+                LocalCredential::Missing
+            }
+        },
+    }
+}
+
 /// See `read_codex_credentials` for why this stops at running distros.
-fn read_antigravity_credentials() -> LocalCredential<AntigravityTokenData> {
+fn read_antigravity_credentials() -> LocalCredential<AntigravityCredential> {
     read_windows_antigravity_credentials()
         .or_else_wsl(|| read_antigravity_credentials_from_wsl(&list_running_wsl_distros()))
 }
@@ -3278,19 +3577,73 @@ fn grok_credential_watch_signature() -> String {
 
 /// Pick the entry grok CLI itself would use.
 ///
-/// `auth.json` is a registry keyed by `{issuer}::{client_id}`, so one file can
-/// hold several sign-ins. xAI's own OAuth scope wins; anything else under an
-/// `x.ai` issuer is the fallback. An entry from some other issuer - an
-/// enterprise IdP - is skipped rather than used, because its token was not
-/// issued by xAI and must not be sent to xAI. `serde_json` keeps object keys
-/// sorted, so the fallback is stable between polls.
+/// A usable `cursor::session` (or any entry whose `oidc_issuer` is
+/// `https://cursor.com` with a non-empty `key`) wins over leftover xAI
+/// entries. Cursor tokens are sent only to the Cursor Connect-JSON origin.
+/// Without a Cursor session, xAI's own OAuth scope wins and anything else
+/// under an `x.ai` issuer is the fallback. An entry from some other issuer
+/// is skipped rather than used, because its token was not issued by xAI
+/// and must not be sent to xAI.
 fn grok_token_from_auth_json(content: &str) -> Option<GrokTokenData> {
     let registry: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(content).ok()?;
-    let usable_token = |entry: &serde_json::Value| -> Option<String> {
-        let token = entry.get("key")?.as_str()?.trim();
-        (!token.is_empty()).then(|| token.to_string())
+    match grok_cursor_session_from_registry(&registry) {
+        Some(cursor) => cursor,
+        None => grok_xai_token_from_registry(&registry),
+    }
+}
+
+fn grok_usable_token(entry: &serde_json::Value) -> Option<String> {
+    let token = entry.get("key")?.as_str()?.trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
+fn grok_is_cursor_session_entry(key: &str, entry: &serde_json::Value) -> bool {
+    key == GROK_CURSOR_SESSION_KEY
+        || entry
+            .get("oidc_issuer")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|issuer| issuer.trim() == GROK_CURSOR_OIDC_ISSUER)
+}
+
+/// `None` means no usable Cursor session, so the xAI path may run.
+/// `Some(None)` means a Cursor session is present but unusable, and leftover
+/// xAI entries must not be used as a fallback.
+fn grok_cursor_session_from_registry(
+    registry: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Option<GrokTokenData>> {
+    let selected = registry
+        .get_key_value(GROK_CURSOR_SESSION_KEY)
+        .filter(|(key, entry)| {
+            grok_is_cursor_session_entry(key, entry) && grok_usable_token(entry).is_some()
+        })
+        .or_else(|| {
+            registry.iter().find(|(key, entry)| {
+                grok_is_cursor_session_entry(key, entry) && grok_usable_token(entry).is_some()
+            })
+        })?;
+    let access_token = grok_usable_token(selected.1)?;
+    let api_origin = match selected
+        .1
+        .get("api_origin")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(raw) => match parse_grok_cursor_api_origin(raw) {
+            Some(origin) => origin,
+            None => return Some(None),
+        },
+        None => GROK_DEFAULT_CURSOR_API_ORIGIN.to_string(),
     };
+    Some(Some(GrokTokenData {
+        access_token,
+        route: GrokAuthRoute::Cursor,
+        api_origin: Some(api_origin),
+    }))
+}
+
+fn grok_xai_token_from_registry(
+    registry: &serde_json::Map<String, serde_json::Value>,
+) -> Option<GrokTokenData> {
     let issued_by_xai = |key: &str, entry: &serde_json::Value| {
         let issuer = entry
             .get("oidc_issuer")
@@ -3301,16 +3654,72 @@ fn grok_token_from_auth_json(content: &str) -> Option<GrokTokenData> {
     let preferred = registry.iter().find(|(key, entry)| {
         key.starts_with(GROK_PREFERRED_ISSUER_PREFIX)
             && issued_by_xai(key, entry)
-            && usable_token(entry).is_some()
+            && grok_usable_token(entry).is_some()
     });
     preferred
         .or_else(|| {
-            registry
-                .iter()
-                .find(|(key, entry)| issued_by_xai(key, entry) && usable_token(entry).is_some())
+            registry.iter().find(|(key, entry)| {
+                issued_by_xai(key, entry) && grok_usable_token(entry).is_some()
+            })
         })
-        .and_then(|(_, entry)| usable_token(entry))
-        .map(|access_token| GrokTokenData { access_token })
+        .and_then(|(_, entry)| grok_usable_token(entry))
+        .map(|access_token| GrokTokenData {
+            access_token,
+            route: GrokAuthRoute::Xai,
+            api_origin: None,
+        })
+}
+
+fn grok_cursor_allowlist_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    lower == "cursor.sh"
+        || lower.ends_with(".cursor.sh")
+        || lower == "cursor.com"
+        || lower.ends_with(".cursor.com")
+}
+
+fn grok_cursor_https_endpoint_allowed(url: &str) -> bool {
+    if !url.is_ascii() {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    grok_cursor_allowlist_host(host)
+}
+
+fn parse_grok_cursor_api_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(GROK_DEFAULT_CURSOR_API_ORIGIN.to_string());
+    }
+    if !trimmed.is_ascii() {
+        return None;
+    }
+    let origin = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    let host = origin.strip_prefix("https://")?;
+    if host.is_empty()
+        || host.contains('/')
+        || host.contains('?')
+        || host.contains('#')
+        || host.contains(':')
+        || host.contains('@')
+        || !grok_cursor_allowlist_host(host)
+    {
+        return None;
+    }
+    Some(format!("https://{host}"))
 }
 
 fn grok_issuer_is_xai(issuer: &str) -> bool {
@@ -3323,16 +3732,6 @@ fn grok_issuer_is_xai(issuer: &str) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     host == "x.ai" || host.ends_with(GROK_ISSUER_HOST_SUFFIX)
-}
-
-fn read_windows_generic_credential(target: &str) -> Option<String> {
-    let result = read_windows_generic_credential_quiet(target);
-    if result.is_none() {
-        diagnose::log(format!(
-            "unable to read Windows generic credential target {target}"
-        ));
-    }
-    result
 }
 
 /// Any failure at all, for callers that only need the bytes.
@@ -4618,10 +5017,408 @@ mod tests {
             "https://auth.x.ai::b1a00492": {"key": "oauth-token",
                 "oidc_issuer": "https://auth.x.ai"}
         }"#;
+        let token = grok_token_from_auth_json(content).expect("xAI session");
+        assert_eq!(token.access_token, "oauth-token");
+        assert_eq!(token.route, GrokAuthRoute::Xai);
+    }
+
+    #[test]
+    fn grok_auth_json_prefers_cursor_session_over_leftover_xai() {
+        let mixed = r#"{
+            "https://auth.x.ai::cid": {"key": "xai-token", "oidc_issuer": "https://auth.x.ai"},
+            "cursor::session": {"key": "cursor-token", "oidc_issuer": "https://cursor.com"}
+        }"#;
+        let token = grok_token_from_auth_json(mixed).expect("cursor session");
+        assert_eq!(token.access_token, "cursor-token");
+        assert_eq!(token.route, GrokAuthRoute::Cursor);
         assert_eq!(
-            grok_token_from_auth_json(content).map(|token| token.access_token),
-            Some("oauth-token".to_string())
+            token.api_origin.as_deref(),
+            Some(GROK_DEFAULT_CURSOR_API_ORIGIN)
         );
+    }
+
+    #[test]
+    fn grok_auth_json_accepts_cursor_issuer_without_the_standard_key() {
+        let content = r#"{
+            "custom-scope": {"key": "cursor-token", "oidc_issuer": "https://cursor.com"}
+        }"#;
+        let token = grok_token_from_auth_json(content).expect("issuer-matched cursor session");
+        assert_eq!(token.route, GrokAuthRoute::Cursor);
+        assert_eq!(token.access_token, "cursor-token");
+    }
+
+    #[test]
+    fn grok_cursor_api_origin_rejects_path_port_and_foreign_hosts() {
+        assert_eq!(
+            parse_grok_cursor_api_origin("https://api2.cursor.sh/"),
+            Some("https://api2.cursor.sh".to_string())
+        );
+        for bad in [
+            "https://api2.cursor.sh/path",
+            "https://api2.cursor.sh:443",
+            "https://user@api2.cursor.sh",
+            "https://evil.example",
+            "http://api2.cursor.sh",
+        ] {
+            assert!(parse_grok_cursor_api_origin(bad).is_none(), "{bad}");
+        }
+        let invalid_origin = r#"{
+            "cursor::session": {"key": "cursor-token", "api_origin": "https://evil.example"},
+            "https://auth.x.ai::cid": {"key": "xai-token", "oidc_issuer": "https://auth.x.ai"}
+        }"#;
+        assert!(grok_token_from_auth_json(invalid_origin).is_none());
+    }
+
+    #[test]
+    fn grok_cursor_usage_maps_to_the_existing_single_window() {
+        let current = parse_grok_cursor_current_period_usage(
+            r#"{"planUsage":{"totalPercentUsed":23.0},"billingCycleEnd":"1787356800000"}"#,
+        )
+        .expect("usage");
+        let plan = parse_grok_cursor_plan_info(
+            r#"{"planInfo":{"includedUsagePeriod":"INCLUDED_USAGE_PERIOD_WEEKLY","includedUsageResetsAt":"1787356800000"}}"#,
+        )
+        .expect("plan");
+        let data = grok_usage_from_cursor(current, Some(plan)).expect("mapped window");
+        assert_eq!(data.windows.len(), 1);
+        assert_eq!(data.windows[0].percentage, 23.0);
+        assert_eq!(data.windows[0].duration_seconds, Some(ONE_WEEK_SECONDS));
+    }
+
+    #[test]
+    fn antigravity_slot_order_follows_the_unified_flag() {
+        assert_eq!(
+            antigravity_slot_order(true),
+            (
+                ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET,
+                ANTIGRAVITY_CREDENTIAL_TARGET
+            )
+        );
+        assert_eq!(
+            antigravity_slot_order(false),
+            (
+                ANTIGRAVITY_CREDENTIAL_TARGET,
+                ANTIGRAVITY_UNIFIED_CREDENTIAL_TARGET
+            )
+        );
+    }
+
+    #[test]
+    fn antigravity_unified_consumer_headers_include_account_track() {
+        let consumer = AntigravityCredential {
+            access_token: "token".to_string(),
+            is_unified: true,
+            auth_method: Some("consumer".to_string()),
+        };
+        assert_eq!(
+            antigravity_request_headers(&consumer),
+            (ANTIGRAVITY_UNIFIED_CONSUMER_USER_AGENT, Some("consumer"))
+        );
+        let other = AntigravityCredential {
+            access_token: "token".to_string(),
+            is_unified: true,
+            auth_method: Some("workspace".to_string()),
+        };
+        assert_eq!(
+            antigravity_request_headers(&other),
+            (ANTIGRAVITY_UNIFIED_DEFAULT_USER_AGENT, None)
+        );
+    }
+
+    #[test]
+    fn antigravity_production_endpoint_is_daily_cloudcode_pa_only() {
+        assert_eq!(
+            ANTIGRAVITY_ENDPOINT,
+            "https://daily-cloudcode-pa.googleapis.com"
+        );
+        assert!(!ANTIGRAVITY_ENDPOINT.contains("sandbox"));
+        assert!(!ANTIGRAVITY_ENDPOINT.contains("://cloudcode-pa.googleapis.com"));
+    }
+
+    #[derive(Clone, Copy)]
+    enum AntigravityRedirectMode {
+        FirstRequest,
+        LegacySummary,
+    }
+
+    struct AntigravityRedirectServer {
+        port: u16,
+        hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl AntigravityRedirectServer {
+        fn start() -> Self {
+            Self::start_with_mode(AntigravityRedirectMode::FirstRequest)
+        }
+
+        fn start_legacy_summary_redirect() -> Self {
+            Self::start_with_mode(AntigravityRedirectMode::LegacySummary)
+        }
+
+        fn start_with_mode(mode: AntigravityRedirectMode) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("bind antigravity redirect server");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking antigravity redirect server");
+            let port = listener
+                .local_addr()
+                .expect("antigravity redirect port")
+                .port();
+            let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_hits = hits.clone();
+            let thread_stop = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !thread_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let Ok(clone) = stream.try_clone() else {
+                                continue;
+                            };
+                            let mut reader = BufReader::new(clone);
+                            let mut request_line = String::new();
+                            if reader.read_line(&mut request_line).is_err() {
+                                continue;
+                            }
+                            let path = request_line
+                                .split_whitespace()
+                                .nth(1)
+                                .unwrap_or("/")
+                                .to_string();
+                            let mut content_length = 0usize;
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).is_err() {
+                                    break;
+                                }
+                                if line == "\r\n" || line == "\n" || line.is_empty() {
+                                    break;
+                                }
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if content_length > 0 {
+                                let mut body = vec![0u8; content_length];
+                                let _ = reader.read_exact(&mut body);
+                            }
+                            thread_hits
+                                .lock()
+                                .expect("antigravity redirect hits")
+                                .push(path.clone());
+                            let response = antigravity_redirect_response(mode, &path, port);
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                port,
+                hits,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn base_url(&self) -> String {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+
+        fn recorded_paths(&self) -> Vec<String> {
+            self.hits.lock().expect("antigravity redirect hits").clone()
+        }
+    }
+
+    impl Drop for AntigravityRedirectServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_fetch_does_not_follow_http_redirects() {
+        let server = AntigravityRedirectServer::start();
+        let creds = AntigravityCredential {
+            access_token: "token".to_string(),
+            is_unified: true,
+            auth_method: Some("consumer".to_string()),
+        };
+        let result = fetch_antigravity_usage_from_endpoint(&server.base_url(), &creds);
+        assert!(
+            result.is_err(),
+            "a 3xx Antigravity response must not be treated as quota data"
+        );
+        let paths = server.recorded_paths();
+        assert_eq!(
+            paths,
+            vec!["/v1internal:loadCodeAssist".to_string()],
+            "Antigravity must not issue a second request after 3xx: {paths:?}"
+        );
+    }
+
+    fn antigravity_redirect_response(
+        mode: AntigravityRedirectMode,
+        path: &str,
+        port: u16,
+    ) -> String {
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/redirect-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        match mode {
+            AntigravityRedirectMode::FirstRequest => {
+                if path.contains("redirect-target") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_string()
+                } else {
+                    redirect
+                }
+            }
+            AntigravityRedirectMode::LegacySummary => {
+                if path.contains("loadCodeAssist") {
+                    let body = r#"{"cloudaicompanionProject":"legacy-project"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if path.contains("retrieveUserQuotaSummary") {
+                    redirect
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_string()
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_legacy_summary_redirect_does_not_fetch_models() {
+        let server = AntigravityRedirectServer::start_legacy_summary_redirect();
+        let creds = AntigravityCredential {
+            access_token: "token".to_string(),
+            is_unified: false,
+            auth_method: None,
+        };
+        let result = fetch_antigravity_usage_from_endpoint(&server.base_url(), &creds);
+        assert!(
+            result.is_err(),
+            "a 3xx legacy summary response must end the quota fetch"
+        );
+        let paths = server.recorded_paths();
+        assert_eq!(
+            paths,
+            vec![
+                "/v1internal:loadCodeAssist".to_string(),
+                "/v1internal:retrieveUserQuotaSummary".to_string(),
+            ],
+            "legacy summary 3xx must not continue to fetchAvailableModels: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn grok_billing_parse_diagnostic_omits_mismatched_field_values() {
+        const SYNTHETIC_VALUE: &str = "synthetic-grok-billing-9f3a";
+        let body = format!(r#"{{"config":{{"creditUsagePercent":"{SYNTHETIC_VALUE}"}}}}"#);
+        let unredacted = match serde_json::from_str::<GrokBillingResponse>(&body) {
+            Ok(_) => panic!("type mismatch"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            unredacted.contains(SYNTHETIC_VALUE),
+            "control path must observe serde embedding the field value: {unredacted}"
+        );
+
+        let response = ureq::Response::new(200, "OK", &body).expect("synthetic billing response");
+        let redacted = match crate::http_client::response_json_limited_redacted::<GrokBillingResponse>(
+            response,
+            "Grok billing response",
+        ) {
+            Ok(_) => panic!("type mismatch"),
+            Err(error) => error,
+        };
+        assert!(
+            !redacted.contains(SYNTHETIC_VALUE),
+            "Grok billing diagnostic leaked a response field value: {redacted}"
+        );
+        assert!(redacted.contains("data error"));
+        assert!(redacted.contains("line "));
+        assert!(redacted.contains("column "));
+    }
+
+    #[test]
+    fn grok_billing_transport_diagnostic_omits_response_header_bytes() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const SYNTHETIC_HEADER: &str = "synthetic-grok-billing-header-9f3a";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind grok billing malformed header server");
+        let port = listener
+            .local_addr()
+            .expect("grok billing malformed header port")
+            .port();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener
+                .accept()
+                .expect("accept grok billing malformed header client");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    break;
+                }
+                if line == "\r\n" || line == "\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let response = format!("HTTP/1.1 200 OK\r\nX-Synthetic: {SYNTHETIC_HEADER}");
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let url = format!("http://127.0.0.1:{port}/v1/billing");
+        let error = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .try_proxy_from_env(false)
+            .build()
+            .get(&url)
+            .call()
+            .expect_err("unterminated response header");
+        let _ = thread.join();
+
+        let raw = error.to_string();
+        let header_line = format!("X-Synthetic: {SYNTHETIC_HEADER}");
+        let leaked_bytes = format!("{:?}", header_line.as_bytes());
+        assert!(
+            raw.contains(SYNTHETIC_HEADER) || raw.contains(&leaked_bytes),
+            "control path must observe ureq embedding header bytes: {raw}"
+        );
+
+        let redacted = grok_billing_transport_diagnostic(&error);
+        assert!(
+            !redacted.contains(SYNTHETIC_HEADER) && !redacted.contains(&leaked_bytes),
+            "Grok billing transport diagnostic leaked header bytes: {redacted}"
+        );
+        assert!(redacted.contains("Grok billing endpoint request failed"));
+        assert!(redacted.contains("transport error kind="));
     }
 
     #[test]

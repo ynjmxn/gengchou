@@ -3,7 +3,7 @@ name = "gengchou"
 # Versioning starts at 2.x, above the original project's 1.x line: also
 # guarantees the manual update check never treats an upstream 1.x release as
 # newer (see updater::is_version_newer).
-version = "2.5.3"
+version = "2.5.4"
 edition = "2021"
 rust-version = "1.86"
 license = "MIT"

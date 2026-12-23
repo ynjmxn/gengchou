@@ -111,8 +111,8 @@ cargo build --release --locked
 
 - **Claude**：已登录 Windows 或 WSL 中的 Claude Code，或者已登录 Windows Claude Desktop；Desktop 存在受支持的本地会话时无需安装 CLI。Claude Code 凭据会同时检查 Windows 和所有已知可用 WSL 发行版。Windows 默认读取 `%USERPROFILE%\.claude\.credentials.json`，设置 `CLAUDE_CONFIG_DIR` 后改读该目录下的 `.credentials.json`；每个 WSL 发行版按其自身的 `CLAUDE_CONFIG_DIR` 或 `$HOME/.claude` 解析
 - **Codex**：已登录的 Codex Desktop 或 CLI 会话；如果 Desktop 已保存受支持的本地会话，无需另外安装 CLI。Windows 侧读取 `%CODEX_HOME%\auth.json`（默认 `%USERPROFILE%\.codex\auth.json`）或 Windows 凭据管理器中的 Codex 条目；如均不可用，再读取**正在运行的** WSL 发行版中的 `$CODEX_HOME/auth.json`（默认 `$HOME/.codex/auth.json`）
-- **Antigravity**：已登录的 Antigravity 会话（IDE 与 CLI 共用同一条凭据）。Windows 侧读取凭据管理器中的 `gemini:antigravity`；如不可用，再读取**正在运行的** WSL 发行版中的 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`
-- **Grok**：已登录的 grok CLI 会话。Windows 侧读取 `%GROK_HOME%\auth.json`（默认 `%USERPROFILE%\.grok\auth.json`）；如不可用，再读取**正在运行的** WSL 发行版中的 `$GROK_HOME/auth.json`（默认 `$HOME/.grok/auth.json`）。`auth.json` 可能同时保存来自多个身份提供方的登录条目，更筹只使用由 xAI 自己签发的条目，且该令牌只会发往 xAI。环境变量 `XAI_API_KEY` 不是会话登录态，不会被读取
+- **Antigravity**：已登录的 Antigravity 会话（IDE 与 CLI 共用同一条凭据）。若存在 `%USERPROFILE%\.gemini\antigravity-unified-session`，Windows 侧先读取凭据管理器中的 `gemini:antigravity-unified`，仅当该条目不存在时才回落到 `gemini:antigravity`；没有该标志文件时顺序相反。Windows 两侧条目都不可用时，再读取**正在运行的** WSL 发行版中的 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`。配额请求只发往 `daily-cloudcode-pa.googleapis.com`
+- **Grok**：已登录的 grok CLI 会话。Windows 侧读取 `%GROK_HOME%\auth.json`（默认 `%USERPROFILE%\.grok\auth.json`）；如不可用，再读取**正在运行的** WSL 发行版中的 `$GROK_HOME/auth.json`（默认 `$HOME/.grok/auth.json`）。`auth.json` 可能同时保存来自多个身份提供方的登录条目。若存在可用的 `cursor::session`（或 issuer 为 `https://cursor.com` 的条目），优先使用该会话，且该令牌只发往 Cursor 用量接口。没有 Cursor 会话时，才使用由 xAI 自己签发的条目，且该令牌只会发往 xAI。环境变量 `XAI_API_KEY` 不是会话登录态，不会被读取
 
 Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时读取。读取停止的发行版会启动它的虚拟机，而这项检查是按计划执行的，因此更筹不会为此唤醒 WSL。需要时可先启动发行版，再从右键菜单的**服务商访问权限 → 重新探测服务商**触发一次检查。
 

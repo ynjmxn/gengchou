@@ -189,17 +189,23 @@ each provider's own account rules:
   Manager; if neither is usable, `$CODEX_HOME/auth.json` (default
   `$HOME/.codex/auth.json`) in a **running** WSL distribution is read next
 - **Antigravity** — a signed-in Antigravity session; the IDE and the CLI share
-  one credential. Windows resolves `gemini:antigravity` in Windows Credential
-  Manager; if that is unavailable,
+  one credential. When `%USERPROFILE%\.gemini\antigravity-unified-session`
+  exists, Windows first reads `gemini:antigravity-unified` in Windows
+  Credential Manager and falls back to `gemini:antigravity` only if that
+  unified entry is absent. Without the flag file the order is reversed. If
+  neither Windows entry is usable,
   `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` in a **running** WSL
-  distribution is read next
+  distribution is read next. Quota requests go only to
+  `daily-cloudcode-pa.googleapis.com`
 - **Grok** — a signed-in grok CLI session. Windows resolves
   `%GROK_HOME%\auth.json` (normally `%USERPROFILE%\.grok\auth.json`); if that
   is unavailable, `$GROK_HOME/auth.json` (default `$HOME/.grok/auth.json`) in a
   **running** WSL distribution is read next. `auth.json` can hold sign-ins from
-  several identity providers; only an entry issued by xAI itself is used, and
-  its token is only ever sent to xAI. An `XAI_API_KEY` environment variable is
-  not a session and is not read
+  several identity providers. A usable `cursor::session` (or an entry whose
+  issuer is `https://cursor.com`) is preferred, and that token is sent only to
+  the Cursor usage API. Without a Cursor session, only an entry issued by xAI
+  itself is used, and its token is only ever sent to xAI. An `XAI_API_KEY`
+  environment variable is not a session and is not read
 
 Codex, Antigravity, and Grok credentials inside WSL are only read from
 distributions
