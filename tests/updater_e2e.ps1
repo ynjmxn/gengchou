@@ -1,25 +1,192 @@
 [CmdletBinding()]
 param(
     [string]$HelperPath = '',
-    [ValidateSet('Success', 'ChildExit')]
     [string]$Scenario = 'Success',
-    [ValidateRange(10, 120)]
-    [int]$TimeoutSeconds = 45
+    [string]$TimeoutSeconds = '45'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+$script:RepoRoot = $null
+$script:ScriptPath = $MyInvocation.MyCommand.Path
+$script:Stage = 'initialize'
+$script:Failed = $false
+$script:HelperPathForRedaction = $HelperPath
+$script:TestRoot = $null
+$script:ParsedTimeoutSeconds = 45
+$repoRoot = $null
+$e2eRoot = $null
+$testRoot = $null
+$readyDir = $null
+$diagnoseLog = $null
+$target = $null
+$source = $null
+$parentMarker = $null
+$vnextPidFile = $null
+$readyPathFile = $null
+$enteredMarker = $null
+$backup = $null
+$parentProcess = $null
+$helperProcess = $null
+$vnextProcess = $null
+$restartedParentProcess = $null
+
+function Get-PathVariants {
+    param([string]$PathValue)
+
+    if ([string]::IsNullOrWhiteSpace($PathValue)) {
+        return @()
+    }
+    $full = $PathValue
+    try {
+        $full = [IO.Path]::GetFullPath($PathValue)
+    }
+    catch {
+    }
+    $candidates = @(
+        $PathValue,
+        $full,
+        $PathValue.TrimEnd('\', '/'),
+        $full.TrimEnd('\', '/')
+    )
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $variants = New-Object System.Collections.Generic.List[string]
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) {
+            continue
+        }
+        foreach ($form in @($candidate, $candidate.Replace('\', '/'), $candidate.Replace('/', '\'))) {
+            if ($seen.Add($form)) {
+                [void]$variants.Add($form)
+            }
+        }
+    }
+    return @($variants | Sort-Object { $_.Length } -Descending)
+}
+
+function ConvertTo-RedactedText {
+    param([string]$Text)
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return $Text
+    }
+
+    $result = $Text
+    $pairs = @(
+        @{ Path = $script:RepoRoot; Token = '<repo>' },
+        @{ Path = $PSScriptRoot; Token = '<script-dir>' },
+        @{ Path = $script:ScriptPath; Token = '<script>' },
+        @{ Path = $script:HelperPathForRedaction; Token = '<helper>' },
+        @{ Path = $script:TestRoot; Token = '<test-root>' },
+        @{ Path = $env:USERPROFILE; Token = '<home>' },
+        @{ Path = $env:TEMP; Token = '<temp>' },
+        @{ Path = $env:TMP; Token = '<temp>' },
+        @{ Path = $env:LOCALAPPDATA; Token = '<local-app-data>' },
+        @{ Path = $env:APPDATA; Token = '<app-data>' }
+    )
+    foreach ($pair in $pairs) {
+        foreach ($variant in (Get-PathVariants -PathValue ([string]$pair.Path))) {
+            $result = [regex]::Replace($result, [regex]::Escape($variant), [string]$pair.Token, 'IgnoreCase')
+        }
+    }
+    $result = [regex]::Replace($result, '[A-Za-z]:\\[^\s]*', '<path>')
+    $result = [regex]::Replace($result, '[A-Za-z]:/[^\s]*', '<path>')
+    $result = [regex]::Replace($result, '\\\\[^\s]+', '<path>')
+    return $result
+}
+
+function Fail-E2E {
+    param([Parameter(Mandatory)][string]$Message)
+    throw [System.InvalidOperationException]::new($Message)
+}
+
 function ConvertTo-NativeArgument {
     param([Parameter(Mandatory)][string]$Value)
 
     if ($Value.Contains('"')) {
-        throw 'Test paths containing a double quote are not supported.'
+        Fail-E2E 'Test paths containing a double quote are not supported.'
     }
     if ($Value -match '\s') {
         return '"' + $Value + '"'
     }
     return $Value
+}
+
+function Initialize-NativeProcessEnv {
+    if ('GengchouNativeEnv' -as [type]) {
+        return
+    }
+    Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class GengchouNativeEnv {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool SetEnvironmentVariableW(string lpName, string lpValue);
+
+    public static bool Remove(string name) {
+        return SetEnvironmentVariableW(name, null);
+    }
+
+    public static bool Set(string name, string value) {
+        return SetEnvironmentVariableW(name, value);
+    }
+}
+"@
+}
+
+function Get-ProcessEnvSnapshot {
+    param([Parameter(Mandatory)][string]$Name)
+
+    $variables = [Environment]::GetEnvironmentVariables('Process')
+    $exists = $false
+    $value = $null
+    foreach ($key in $variables.Keys) {
+        if ([StringComparer]::OrdinalIgnoreCase.Equals([string]$key, $Name)) {
+            $exists = $true
+            $raw = $variables[$key]
+            if ($null -eq $raw) {
+                $value = ''
+            }
+            else {
+                $value = [string]$raw
+            }
+            break
+        }
+    }
+    return [pscustomobject]@{
+        Name = $Name
+        Exists = $exists
+        Value = $value
+    }
+}
+
+function Restore-ProcessEnvSnapshot {
+    param([Parameter(Mandatory)]$Snapshot)
+
+    if ($Snapshot.Exists) {
+        if (-not [GengchouNativeEnv]::Set($Snapshot.Name, [string]$Snapshot.Value)) {
+            Fail-E2E 'Unable to restore a process environment variable.'
+        }
+    }
+    elseif (-not [GengchouNativeEnv]::Remove($Snapshot.Name)) {
+        Fail-E2E 'Unable to remove a process environment variable.'
+    }
+}
+
+function Set-ProcessEnvValue {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [AllowNull()][object]$Value
+    )
+
+    if ($null -eq $Value) {
+        if (-not [GengchouNativeEnv]::Remove($Name)) {
+            Fail-E2E 'Unable to remove a process environment variable.'
+        }
+    }
+    elseif (-not [GengchouNativeEnv]::Set($Name, [string]$Value)) {
+        Fail-E2E 'Unable to set a process environment variable.'
+    }
 }
 
 function Start-HiddenProcess {
@@ -55,27 +222,21 @@ function Start-HiddenProcess {
     # environment dictionary when the host process contains case-variant keys
     # such as PATH and Path. Set only the fixture overrides around Start(), so
     # the child inherits them without enumerating or rewriting the full block.
-    $previousEnvironment = @{}
-    foreach ($name in $Environment.Keys) {
-        $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable(
-            $name,
-            [string]$Environment[$name],
-            'Process'
-        )
+    $snapshots = @()
+    foreach ($name in @($Environment.Keys)) {
+        $snapshots += Get-ProcessEnvSnapshot -Name $name
     }
     try {
+        foreach ($name in @($Environment.Keys)) {
+            Set-ProcessEnvValue -Name $name -Value $Environment[$name]
+        }
         if (-not $process.Start()) {
-            throw "Unable to start process: $FilePath"
+            Fail-E2E 'Unable to start a test process.'
         }
     }
     finally {
-        foreach ($name in $previousEnvironment.Keys) {
-            [Environment]::SetEnvironmentVariable(
-                $name,
-                $previousEnvironment[$name],
-                'Process'
-            )
+        foreach ($snapshot in $snapshots) {
+            Restore-ProcessEnvSnapshot -Snapshot $snapshot
         }
     }
     return $process
@@ -104,23 +265,91 @@ function Wait-ForNonEmptyFile {
         Start-Sleep -Milliseconds 50
     } while ([DateTime]::UtcNow -lt $deadline)
 
-    throw "Timed out waiting for $Description at $Path"
+    Fail-E2E "Timed out waiting for $Description."
+}
+
+function Get-ProcessImagePath {
+    param([Parameter(Mandatory)][System.Diagnostics.Process]$Process)
+
+    try {
+        $Process.Refresh()
+        $path = $Process.Path
+        if ([string]::IsNullOrWhiteSpace($path)) {
+            return $null
+        }
+        return [IO.Path]::GetFullPath($path)
+    }
+    catch {
+        return $null
+    }
+}
+
+function Test-ProcessMatchesExecutable {
+    param(
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory)][string]$ExecutablePath
+    )
+
+    try {
+        if ($Process.HasExited) {
+            return $false
+        }
+    }
+    catch {
+        return $false
+    }
+
+    $actual = Get-ProcessImagePath -Process $Process
+    if ($null -eq $actual) {
+        return $false
+    }
+    $expected = [IO.Path]::GetFullPath($ExecutablePath)
+    return [StringComparer]::OrdinalIgnoreCase.Equals($actual, $expected)
+}
+
+function Get-VerifiedLiveProcess {
+    param(
+        [Parameter(Mandatory)][int]$ProcessId,
+        [Parameter(Mandatory)][string]$ExecutablePath,
+        [Parameter(Mandatory)][string]$Description
+    )
+
+    $candidate = $null
+    try {
+        $candidate = Get-Process -Id $ProcessId -ErrorAction Stop
+    }
+    catch {
+        Fail-E2E "$Description process was not found."
+    }
+    if (-not (Test-ProcessMatchesExecutable -Process $candidate -ExecutablePath $ExecutablePath)) {
+        Fail-E2E "$Description process identity could not be verified."
+    }
+    return $candidate
 }
 
 function Stop-TestProcess {
-    param([AllowNull()][System.Diagnostics.Process]$Process)
+    param(
+        [AllowNull()][System.Diagnostics.Process]$Process,
+        [string]$ExpectedPath = ''
+    )
 
     if ($null -eq $Process) {
         return
     }
     try {
-        if (-not $Process.HasExited) {
-            $Process.Kill()
-            [void]$Process.WaitForExit(5000)
+        if ($Process.HasExited) {
+            return
         }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedPath)) {
+            if (-not (Test-ProcessMatchesExecutable -Process $Process -ExecutablePath $ExpectedPath)) {
+                return
+            }
+        }
+        $Process.Kill()
+        [void]$Process.WaitForExit(5000)
     }
     catch {
-        Write-Warning "Unable to stop test process $($Process.Id): $_"
+        # Cleanup is best-effort and must not print process identifiers or paths.
     }
 }
 
@@ -128,18 +357,16 @@ function Stop-ProcessesAtExecutable {
     param([Parameter(Mandatory)][string]$ExecutablePath)
 
     $expected = [IO.Path]::GetFullPath($ExecutablePath)
-    foreach ($candidate in Get-Process -ErrorAction SilentlyContinue) {
+    foreach ($candidate in @(Get-Process -ErrorAction SilentlyContinue)) {
         try {
-            $candidatePath = $candidate.Path
-            if (
-                $candidatePath -and
-                [StringComparer]::OrdinalIgnoreCase.Equals(
-                    [IO.Path]::GetFullPath($candidatePath),
-                    $expected
-                )
-            ) {
-                Stop-Process -Id $candidate.Id -Force -ErrorAction SilentlyContinue
+            if (-not (Test-ProcessMatchesExecutable -Process $candidate -ExecutablePath $expected)) {
+                continue
             }
+            if (-not (Test-ProcessMatchesExecutable -Process $candidate -ExecutablePath $expected)) {
+                continue
+            }
+            $candidate.Kill()
+            [void]$candidate.WaitForExit(5000)
         }
         catch {
             # Protected or concurrently exiting processes do not belong to the
@@ -166,7 +393,7 @@ function Remove-TestDirectory {
             $resolvedParent
         )
     ) {
-        throw "Refusing to clean a path outside the updater E2E root: $resolvedPath"
+        Fail-E2E 'Refusing to clean a path outside the updater E2E root.'
     }
 
     for ($attempt = 1; $attempt -le 10; $attempt++) {
@@ -176,54 +403,150 @@ function Remove-TestDirectory {
         }
         catch {
             if ($attempt -eq 10) {
-                throw
+                Fail-E2E 'Unable to remove the updater E2E test directory.'
             }
             Start-Sleep -Milliseconds 200
         }
     }
 }
 
-if ($env:OS -ne 'Windows_NT') {
-    throw 'The updater helper E2E test requires Windows.'
+function Invoke-RustcFixture {
+    param(
+        [Parameter(Mandatory)][string]$RustcPath,
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$OutputPath,
+        [Parameter(Mandatory)][string]$FixtureName
+    )
+
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $RustcPath $SourcePath --edition=2021 -C debuginfo=0 -o $OutputPath 2>&1
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($exitCode -ne 0) {
+        $lines = @()
+        foreach ($item in @($output)) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) {
+                $text = $item.ToString()
+                if (
+                    [string]::IsNullOrWhiteSpace($text) -or
+                    $text -eq 'System.Management.Automation.RemoteException'
+                ) {
+                    $text = [string]$item.Exception.Message
+                }
+            }
+            else {
+                $text = [string]$item
+            }
+            if (-not [string]::IsNullOrWhiteSpace($text)) {
+                $lines += $text
+            }
+        }
+        $summary = (($lines | Select-Object -First 8) -join ' ')
+        if ([string]::IsNullOrWhiteSpace($summary)) {
+            Fail-E2E ("rustc failed to build {0} (exit {1})." -f $FixtureName, $exitCode)
+        }
+        Fail-E2E ("rustc failed to build {0} (exit {1}): {2}" -f $FixtureName, $exitCode, $summary)
+    }
 }
 
-$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if ([string]::IsNullOrWhiteSpace($HelperPath)) {
-    $HelperPath = Join-Path $repoRoot 'target\debug\gengchou.exe'
-}
-$HelperPath = (Resolve-Path -LiteralPath $HelperPath).Path
-if (-not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) {
-    throw "Updater helper binary not found: $HelperPath"
-}
+function Get-TransactionLeftovers {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [string]$AllowedBackupPath = ''
+    )
 
-$rustc = Get-Command rustc -ErrorAction Stop
-$fixtureDir = Join-Path $PSScriptRoot 'fixtures'
-$e2eRoot = Join-Path $repoRoot 'target\updater-e2e'
-$testRoot = Join-Path $e2eRoot ([guid]::NewGuid().ToString('N'))
-$readyDir = Join-Path $testRoot 'ready'
-$diagnoseLog = Join-Path $testRoot 'Gengchou\diagnose.log'
-$target = Join-Path $testRoot 'app-under-test.exe'
-$source = Join-Path $testRoot 'vnext-source.exe'
-$parentMarker = [IO.Path]::ChangeExtension($target, 'parent-ready')
-$vnextPidFile = Join-Path $testRoot 'vnext.pid'
-$readyPathFile = Join-Path $testRoot 'vnext-ready-path.txt'
-$backup = "$target.old"
+    $allowedBackup = $null
+    if (-not [string]::IsNullOrWhiteSpace($AllowedBackupPath)) {
+        $allowedBackup = [IO.Path]::GetFullPath($AllowedBackupPath)
+    }
 
-$parentProcess = $null
-$helperProcess = $null
-$vnextProcess = $null
-$vnextPid = $null
-$restartedParentProcess = $null
-$restartedPidText = $null
+    return @(
+        Get-ChildItem -LiteralPath $Root -File -Recurse |
+            Where-Object {
+                $isLeftover = (
+                    $_.Name -like '*.old' -or
+                    $_.Name -like '*.new' -or
+                    $_.Name -like '*.restore' -or
+                    $_.Name -like '*.failed-*' -or
+                    $_.Name -like '*.tmp'
+                )
+                if (-not $isLeftover) {
+                    return $false
+                }
+                if ($null -ne $allowedBackup) {
+                    $fullName = [IO.Path]::GetFullPath($_.FullName)
+                    if ([StringComparer]::OrdinalIgnoreCase.Equals($fullName, $allowedBackup)) {
+                        return $false
+                    }
+                }
+                return $true
+            }
+    )
+}
 
 try {
+    $script:Stage = 'initialize'
+    Initialize-NativeProcessEnv
+
+    $script:Stage = 'validate-parameters'
+    if ($env:OS -ne 'Windows_NT') {
+        Fail-E2E 'The updater helper E2E test requires Windows.'
+    }
+    if ($Scenario -ne 'Success' -and $Scenario -ne 'ChildExit') {
+        Fail-E2E 'Scenario must be Success or ChildExit.'
+    }
+    $parsedTimeoutSeconds = 0
+    if (-not [int]::TryParse(
+        $TimeoutSeconds,
+        [Globalization.NumberStyles]::Integer,
+        [Globalization.CultureInfo]::InvariantCulture,
+        [ref]$parsedTimeoutSeconds
+    )) {
+        Fail-E2E 'TimeoutSeconds must be an integer.'
+    }
+    if ($parsedTimeoutSeconds -lt 10 -or $parsedTimeoutSeconds -gt 120) {
+        Fail-E2E 'TimeoutSeconds must be between 10 and 120.'
+    }
+    $script:ParsedTimeoutSeconds = $parsedTimeoutSeconds
+
+    $script:Stage = 'resolve-paths'
+    $script:RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    $repoRoot = $script:RepoRoot
+    if ([string]::IsNullOrWhiteSpace($HelperPath)) {
+        $HelperPath = Join-Path $repoRoot 'target\debug\gengchou.exe'
+    }
+    $HelperPath = [IO.Path]::GetFullPath($HelperPath)
+    $script:HelperPathForRedaction = $HelperPath
+    if (-not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) {
+        Fail-E2E 'Updater helper binary was not found.'
+    }
+
+    $rustc = Get-Command rustc -ErrorAction Stop
+    $fixtureDir = Join-Path $PSScriptRoot 'fixtures'
+    $e2eRoot = Join-Path $repoRoot 'target\updater-e2e'
+    $testRoot = Join-Path $e2eRoot ([guid]::NewGuid().ToString('N'))
+    $script:TestRoot = $testRoot
+    $readyDir = Join-Path $testRoot 'ready'
+    $diagnoseLog = Join-Path $testRoot 'Gengchou\diagnose.log'
+    $target = Join-Path $testRoot 'app-under-test.exe'
+    $source = Join-Path $testRoot 'vnext-source.exe'
+    $parentMarker = [IO.Path]::ChangeExtension($target, 'parent-ready')
+    $vnextPidFile = Join-Path $testRoot 'vnext.pid'
+    $readyPathFile = Join-Path $testRoot 'vnext-ready-path.txt'
+    $enteredMarker = Join-Path $testRoot 'vnext-entered.marker'
+    $backup = "$target.old"
+
+    $script:Stage = 'prepare-test-root'
     New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $readyDir -Force | Out-Null
 
-    & $rustc.Source (Join-Path $fixtureDir 'updater_parent.rs') --edition=2021 -C debuginfo=0 -o $target
-    if ($LASTEXITCODE -ne 0) {
-        throw "rustc failed to build updater_parent.rs ($LASTEXITCODE)."
-    }
+    $script:Stage = 'compile-fixtures'
+    Invoke-RustcFixture -RustcPath $rustc.Source -SourcePath (Join-Path $fixtureDir 'updater_parent.rs') -OutputPath $target -FixtureName 'updater_parent.rs'
 
     $vnextFixture = if ($Scenario -eq 'Success') {
         'updater_vnext.rs'
@@ -231,23 +554,22 @@ try {
     else {
         'updater_vnext_fail.rs'
     }
-    & $rustc.Source (Join-Path $fixtureDir $vnextFixture) --edition=2021 -C debuginfo=0 -o $source
-    if ($LASTEXITCODE -ne 0) {
-        throw "rustc failed to build $vnextFixture ($LASTEXITCODE)."
-    }
+    Invoke-RustcFixture -RustcPath $rustc.Source -SourcePath (Join-Path $fixtureDir $vnextFixture) -OutputPath $source -FixtureName $vnextFixture
 
     $oldHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     $expectedHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
     if ($oldHash -eq $expectedHash) {
-        throw 'Old and vNext fixtures unexpectedly have the same SHA-256 hash.'
+        Fail-E2E 'Old and vNext fixtures unexpectedly have the same SHA-256 hash.'
     }
 
+    $script:Stage = 'start-parent-fixture'
     $parentProcess = Start-HiddenProcess -FilePath $target -WorkingDirectory $testRoot
     $reportedParentPid = Wait-ForNonEmptyFile -Path $parentMarker -Description 'the old parent fixture'
     if ([int]$reportedParentPid -ne $parentProcess.Id) {
-        throw "Parent fixture reported PID $reportedParentPid, expected $($parentProcess.Id)."
+        Fail-E2E 'Parent fixture reported a PID that did not match the started process.'
     }
 
+    $script:Stage = 'run-helper'
     $helperEnvironment = @{
         'LOCALAPPDATA' = $testRoot
         'GENGCHOU_UPDATE_TEST_READY_DIR' = $readyDir
@@ -265,7 +587,7 @@ try {
     # Give the helper time to open the parent process before ending it.
     Start-Sleep -Milliseconds 750
     if ($helperProcess.HasExited) {
-        throw "Updater helper exited before the parent was released (code $($helperProcess.ExitCode))."
+        Fail-E2E ("Updater helper exited before the parent was released (code {0})." -f $helperProcess.ExitCode)
     }
 
     if ($Scenario -eq 'ChildExit') {
@@ -281,66 +603,46 @@ try {
         catch {
             $parentProcess.Refresh()
             if (-not $parentProcess.HasExited) {
-                throw "Unable to release the old parent fixture $($parentProcess.Id): $_"
+                Fail-E2E 'Unable to release the old parent fixture.'
             }
         }
     }
     if (-not $parentProcess.HasExited -and -not $parentProcess.WaitForExit(5000)) {
-        throw 'The old parent fixture did not exit within five seconds.'
+        Fail-E2E 'The old parent fixture did not exit within five seconds.'
     }
 
-    if (-not $helperProcess.WaitForExit($TimeoutSeconds * 1000)) {
+    if (-not $helperProcess.WaitForExit($script:ParsedTimeoutSeconds * 1000)) {
         $helperProcess.Kill()
         [void]$helperProcess.WaitForExit(5000)
-        throw "Updater helper exceeded the $TimeoutSeconds-second test timeout."
+        Fail-E2E ("Updater helper exceeded the {0}-second test timeout." -f $script:ParsedTimeoutSeconds)
     }
     $expectedHelperExit = if ($Scenario -eq 'Success') { 0 } else { 1 }
     if ($helperProcess.ExitCode -ne $expectedHelperExit) {
-        throw "Updater helper exited with $($helperProcess.ExitCode); scenario $Scenario expected $expectedHelperExit."
+        Fail-E2E ("Updater helper exited with {0}; scenario {1} expected {2}." -f $helperProcess.ExitCode, $Scenario, $expectedHelperExit)
+    }
+
+    if (-not (Test-Path -LiteralPath $diagnoseLog -PathType Leaf)) {
+        Fail-E2E 'Updater helper did not keep its diagnostic log inside the test directory.'
     }
 
     if ($Scenario -eq 'Success') {
+        $script:Stage = 'verify-success-handoff'
         $vnextPidText = Wait-ForNonEmptyFile -Path $vnextPidFile -Description 'the vNext PID sidecar'
         $vnextPid = [int]::Parse($vnextPidText)
-        $vnextProcess = Get-Process -Id $vnextPid -ErrorAction Stop
-        if ($vnextProcess.HasExited) {
-            throw "The relaunched vNext process $vnextPid exited before hand-off verification."
-        }
-        if (
-            -not [StringComparer]::OrdinalIgnoreCase.Equals(
-                [IO.Path]::GetFullPath($vnextProcess.Path),
-                [IO.Path]::GetFullPath($target)
-            )
-        ) {
-            throw "PID $vnextPid is not running the replaced target executable."
-        }
+        $vnextCandidate = Get-VerifiedLiveProcess -ProcessId $vnextPid -ExecutablePath $target -Description 'The relaunched vNext'
+        $vnextProcess = $vnextCandidate
 
         $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
         if ($actualHash -ne $expectedHash) {
-            throw "Target SHA-256 is $actualHash; expected vNext hash $expectedHash."
-        }
-        if ($actualHash -eq $oldHash) {
-            throw 'Target still has the old parent fixture hash.'
+            Fail-E2E 'Target SHA-256 did not match the vNext fixture hash.'
         }
         if (Test-Path -LiteralPath $source) {
-            throw "Updater left the source executable behind: $source"
+            Fail-E2E 'Updater left the source executable behind.'
         }
 
-        $transactionLeftovers = @(
-            Get-ChildItem -LiteralPath $testRoot -File -Recurse |
-                Where-Object {
-                    $_.Name -like '*.old' -or
-                    $_.Name -like '*.new' -or
-                    $_.Name -like '*.restore' -or
-                    $_.Name -like '*.failed-*' -or
-                    $_.Name -like '*.tmp'
-                }
-        )
+        $transactionLeftovers = @(Get-TransactionLeftovers -Root $testRoot)
         if ($transactionLeftovers.Count -ne 0) {
-            throw (
-                'Updater left transaction files behind: ' +
-                (($transactionLeftovers.FullName) -join ', ')
-            )
+            Fail-E2E ("Updater left {0} transaction files behind." -f $transactionLeftovers.Count)
         }
 
         $readyPath = Wait-ForNonEmptyFile -Path $readyPathFile -Description 'the recorded update-ready path'
@@ -350,71 +652,45 @@ try {
             $normalizedReadyRoot,
             [StringComparison]::OrdinalIgnoreCase
         )) {
-            throw "Ready marker escaped the unique test directory: $normalizedReadyPath"
+            Fail-E2E 'Ready marker escaped the unique test directory.'
         }
         if (Test-Path -LiteralPath $normalizedReadyPath) {
-            throw "Updater did not clean the consumed ready marker: $normalizedReadyPath"
+            Fail-E2E 'Updater did not clean the consumed ready marker.'
         }
 
-        if (-not (Test-Path -LiteralPath $diagnoseLog -PathType Leaf)) {
-            throw 'Updater helper did not keep its diagnostic log inside the test directory.'
-        }
-
-        Write-Output (
-            (
-                'Updater E2E passed: old PID {0} exited; new PID {1} is alive; ' +
-                'target hash, ready hand-off, and transaction cleanup verified.'
-            ) -f $parentProcess.Id, $vnextPid
-        )
+        Write-Output 'Updater E2E passed: old parent exited; new process is alive; target hash, ready hand-off, and transaction cleanup verified.'
     }
     else {
-        if ($null -eq $restartedPidText) {
-            $restartedPidText = Wait-ForNonEmptyFile -Path $parentMarker -Description 'the restarted old parent fixture'
-        }
-        $restartedPid = [int]::Parse($restartedPidText)
-        if ($restartedPid -eq $parentProcess.Id) {
-            throw "Rollback marker still reports the original parent PID $restartedPid."
+        $script:Stage = 'verify-child-exit-rollback'
+        $enteredText = Wait-ForNonEmptyFile -Path $enteredMarker -Description 'the vNext entered marker'
+        if ([string]::IsNullOrWhiteSpace($enteredText)) {
+            Fail-E2E 'The vNext fail fixture did not record that it started.'
         }
 
-        $restartedParentProcess = Get-Process -Id $restartedPid -ErrorAction Stop
-        if ($restartedParentProcess.HasExited) {
-            throw "The restored old process $restartedPid exited before rollback verification."
+        $restartedPidText = Wait-ForNonEmptyFile -Path $parentMarker -Description 'the restarted old parent fixture'
+        $restartedPid = [int]::Parse($restartedPidText)
+        if ($restartedPid -eq $parentProcess.Id) {
+            Fail-E2E 'Rollback marker still reports the original parent PID.'
         }
-        if (
-            -not [StringComparer]::OrdinalIgnoreCase.Equals(
-                [IO.Path]::GetFullPath($restartedParentProcess.Path),
-                [IO.Path]::GetFullPath($target)
-            )
-        ) {
-            throw "Rollback PID $restartedPid is not running the restored target executable."
-        }
+
+        $restartedCandidate = Get-VerifiedLiveProcess -ProcessId $restartedPid -ExecutablePath $target -Description 'The restored old'
+        $restartedParentProcess = $restartedCandidate
 
         $restoredHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
         if ($restoredHash -ne $oldHash) {
-            throw "Rollback target SHA-256 is $restoredHash; expected old hash $oldHash."
+            Fail-E2E 'Rollback target SHA-256 did not match the old fixture hash.'
         }
         if (-not (Test-Path -LiteralPath $backup -PathType Leaf)) {
-            throw "Rollback did not retain the recovery copy: $backup"
+            Fail-E2E 'Rollback did not retain the recovery copy.'
         }
         $backupHash = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
         if ($backupHash -ne $oldHash) {
-            throw "Recovery copy SHA-256 is $backupHash; expected old hash $oldHash."
+            Fail-E2E 'Recovery copy SHA-256 did not match the old fixture hash.'
         }
 
-        $rollbackLeftovers = @(
-            Get-ChildItem -LiteralPath $testRoot -File -Recurse |
-                Where-Object {
-                    $_.Name -like '*.new' -or
-                    $_.Name -like '*.restore' -or
-                    $_.Name -like '*.failed-*' -or
-                    $_.Name -like '*.tmp'
-                }
-        )
+        $rollbackLeftovers = @(Get-TransactionLeftovers -Root $testRoot -AllowedBackupPath $backup)
         if ($rollbackLeftovers.Count -ne 0) {
-            throw (
-                'Rollback left an invalid transaction layout: ' +
-                (($rollbackLeftovers.FullName) -join ', ')
-            )
+            Fail-E2E ("Rollback left {0} unexpected transaction files." -f $rollbackLeftovers.Count)
         }
 
         $unexpectedReadyMarkers = @(
@@ -422,41 +698,53 @@ try {
                 -Filter "update-ready-$($helperProcess.Id)-*.marker"
         )
         if ($unexpectedReadyMarkers.Count -ne 0) {
-            throw (
-                'Failed child unexpectedly published a ready marker: ' +
-                (($unexpectedReadyMarkers.FullName) -join ', ')
-            )
+            Fail-E2E ("Failed child unexpectedly published {0} ready markers." -f $unexpectedReadyMarkers.Count)
         }
 
-        if (-not (Test-Path -LiteralPath $diagnoseLog -PathType Leaf)) {
-            throw 'Updater helper did not keep its diagnostic log inside the test directory.'
-        }
-
-        Write-Output (
-            (
-                'Updater ChildExit E2E passed: helper rejected the child, ' +
-                'restored old hash, relaunched PID {0}, and retained verified .old.'
-            ) -f $restartedPid
-        )
+        Write-Output 'Updater ChildExit E2E passed: helper observed the started child, restored the old hash, relaunched the previous fixture, and retained the verified backup.'
     }
 }
 catch {
-    if (Test-Path -LiteralPath $diagnoseLog -PathType Leaf) {
-        Write-Warning 'Updater helper diagnostic log follows:'
-        Get-Content -LiteralPath $diagnoseLog -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Warning $_ }
+    $script:Failed = $true
+    $detail = [string]$_.Exception.Message
+    if ([string]::IsNullOrWhiteSpace($detail)) {
+        $detail = [string]$_
     }
-    else {
-        Write-Warning "Updater helper diagnostic log was not found at $diagnoseLog"
-    }
-    throw
+    [Console]::Error.WriteLine(
+        (ConvertTo-RedactedText (
+            "Updater E2E failed at stage '{0}': {1}" -f $script:Stage, $detail
+        ))
+    )
 }
 finally {
-    Stop-TestProcess -Process $helperProcess
-    Stop-TestProcess -Process $parentProcess
-    Stop-TestProcess -Process $vnextProcess
-    Stop-TestProcess -Process $restartedParentProcess
-    Stop-ProcessesAtExecutable -ExecutablePath $target
-    Start-Sleep -Milliseconds 100
-    Remove-TestDirectory -Path $testRoot -AllowedParent $e2eRoot
+    try {
+        Stop-TestProcess -Process $helperProcess -ExpectedPath $HelperPath
+        Stop-TestProcess -Process $parentProcess -ExpectedPath $target
+        Stop-TestProcess -Process $vnextProcess -ExpectedPath $target
+        Stop-TestProcess -Process $restartedParentProcess -ExpectedPath $target
+        if (-not [string]::IsNullOrWhiteSpace($target)) {
+            Stop-ProcessesAtExecutable -ExecutablePath $target
+        }
+        Start-Sleep -Milliseconds 100
+        if (-not [string]::IsNullOrWhiteSpace($testRoot) -and -not [string]::IsNullOrWhiteSpace($e2eRoot)) {
+            Remove-TestDirectory -Path $testRoot -AllowedParent $e2eRoot
+        }
+    }
+    catch {
+        $script:Failed = $true
+        $detail = [string]$_.Exception.Message
+        if ([string]::IsNullOrWhiteSpace($detail)) {
+            $detail = [string]$_
+        }
+        [Console]::Error.WriteLine(
+            (ConvertTo-RedactedText (
+                "Updater E2E failed at stage 'cleanup': {0}" -f $detail
+            ))
+        )
+    }
 }
+
+if ($script:Failed) {
+    exit 1
+}
+exit 0

@@ -18,17 +18,19 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temporary = parent.join(format!(".{file_name}.{}.{counter}.tmp", std::process::id()));
 
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+
+    let write_result = (|| {
         file.write_all(contents)?;
         file.flush()?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
+        file.sync_all()
     })();
+    drop(file);
 
+    let result = write_result.and_then(|_| fs::rename(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
