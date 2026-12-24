@@ -1,15 +1,26 @@
-use winres::{VersionInfo, WindowsResource};
+use winres::WindowsResource;
+
+fn require_u16_component(name: &str) {
+    let value = std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"));
+    value
+        .parse::<u16>()
+        .unwrap_or_else(|_| panic!("{name} must parse as an unsigned 16-bit integer"));
+}
 
 fn main() {
-    let version = env!("CARGO_PKG_VERSION");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=src/icons/icon.ico");
+
+    require_u16_component("CARGO_PKG_VERSION_MAJOR");
+    require_u16_component("CARGO_PKG_VERSION_MINOR");
+    require_u16_component("CARGO_PKG_VERSION_PATCH");
 
     // Embed the icon and richer PE version metadata into the executable.
+    // FileVersion / ProductVersion strings and numeric version fields come from
+    // the locked winres defaults, which read the Cargo package version.
     let mut res = WindowsResource::new();
-    let numeric_version = pack_version(version);
-
-    res.set_icon("src/icons/icon.ico")
-        .set_manifest(
-            r#"
+    res.set_icon("src/icons/icon.ico").set_manifest(
+        r#"
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -32,22 +43,7 @@ fn main() {
   </dependency>
 </assembly>
 "#,
-        )
-        .set("FileVersion", version)
-        .set("ProductVersion", version)
-        .set_version_info(VersionInfo::FILEVERSION, numeric_version)
-        .set_version_info(VersionInfo::PRODUCTVERSION, numeric_version);
+    );
 
     res.compile().expect("Failed to compile Windows resources");
-}
-
-fn pack_version(version: &str) -> u64 {
-    let core = version.split('-').next().unwrap_or(version);
-    let mut parts = core.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
-
-    let major = parts.next().unwrap_or(0).min(u16::MAX as u64);
-    let minor = parts.next().unwrap_or(0).min(u16::MAX as u64);
-    let patch = parts.next().unwrap_or(0).min(u16::MAX as u64);
-
-    (major << 48) | (minor << 32) | (patch << 16)
 }

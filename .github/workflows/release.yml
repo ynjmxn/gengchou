@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: write
-  checks: write
   id-token: write
   attestations: write
 
@@ -52,17 +51,37 @@ jobs:
             throw "Previous release tag $($previous.Tag) is not an ancestor of $env:GITHUB_REF_NAME. Do not move tags or rewrite published history."
           }
 
-      - name: Audit Rust dependencies
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Check retired identity and publisher
         shell: pwsh
         run: .\tools\check-retired-identity.ps1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+
+      - name: Audit Rust dependencies
+        shell: pwsh
+        run: |
+          $version = '0.22.2'
+          $expectedSha256 = '0a7316540862c13d954f648917ceacca593747baed6eec180fafa590be2710ab'
+          $url = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$version/cargo-audit-x86_64-pc-windows-msvc-v$version.zip"
+          $work = Join-Path $env:RUNNER_TEMP "cargo-audit-$version"
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $zip = Join-Path $work 'cargo-audit.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $actualSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            [Console]::Error.WriteLine('cargo-audit archive SHA-256 mismatch.')
+            exit 1
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $work -Force
+          $binDir = Join-Path $work "cargo-audit-x86_64-pc-windows-msvc-v$version"
+          $auditExe = Join-Path $binDir 'cargo-audit.exe'
+          if (-not (Test-Path -LiteralPath $auditExe -PathType Leaf)) {
+            [Console]::Error.WriteLine('Verified cargo-audit archive is missing cargo-audit.exe.')
+            exit 1
+          }
+          & $auditExe audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify tag and binary identity
         shell: pwsh
@@ -113,11 +132,102 @@ jobs:
         run: .\tests\updater_e2e.ps1 -Scenario ChildExit
 
       - name: Build release binary
-        run: cargo build --release --locked
+        shell: pwsh
+        run: |
+          function Add-PrefixForms([System.Collections.Generic.List[string]]$list, [string]$path) {
+            if ([string]::IsNullOrWhiteSpace($path)) { return }
+            $full = [IO.Path]::GetFullPath($path)
+            foreach ($form in @($full, $full.Replace('\', '/'), $full.Replace('/', '\'))) {
+              if (-not [string]::IsNullOrWhiteSpace($form) -and -not $list.Contains($form)) {
+                $list.Add($form)
+              }
+            }
+          }
+
+          $homePath = $env:USERPROFILE
+          if ([string]::IsNullOrWhiteSpace($homePath)) { $homePath = [string]$HOME }
+          $cargoHome = $env:CARGO_HOME
+          if ([string]::IsNullOrWhiteSpace($cargoHome)) { $cargoHome = Join-Path $homePath '.cargo' }
+          $registrySrc = Join-Path $cargoHome 'registry\src'
+          $repo = (Get-Location).Path
+
+          $flags = New-Object System.Collections.Generic.List[string]
+          $flags.Add('-C')
+          $flags.Add('target-feature=+crt-static')
+
+          $homeForms = New-Object System.Collections.Generic.List[string]
+          Add-PrefixForms $homeForms $homePath
+          foreach ($form in $homeForms) {
+            $flags.Add("--remap-path-prefix=$form=/user")
+          }
+
+          $repoForms = New-Object System.Collections.Generic.List[string]
+          Add-PrefixForms $repoForms $repo
+          foreach ($form in $repoForms) {
+            $flags.Add("--remap-path-prefix=$form=/src")
+          }
+
+          $registryForms = New-Object System.Collections.Generic.List[string]
+          Add-PrefixForms $registryForms $registrySrc
+          foreach ($form in $registryForms) {
+            $flags.Add("--remap-path-prefix=$form=/cargo/registry/src")
+          }
+
+          $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]0x1f, $flags)
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check portable runtime dependencies
         shell: pwsh
         run: .\tools\check-portable-runtime.ps1
+
+      - name: Verify PE version metadata
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $package = $metadata.packages |
+            Where-Object { $_.name -eq 'gengchou' } |
+            Select-Object -First 1
+          if ($null -eq $package) {
+            throw 'Package gengchou was not found.'
+          }
+          $expectedVersion = [string]$package.version
+          $expectedProduct = [string]$package.metadata.winres.ProductName
+          $expectedCopyright = [string]$package.metadata.winres.LegalCopyright
+          if ([string]::IsNullOrWhiteSpace($expectedProduct) -or [string]::IsNullOrWhiteSpace($expectedCopyright)) {
+            throw 'Cargo winres metadata is missing ProductName or LegalCopyright.'
+          }
+
+          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo(
+            (Resolve-Path -LiteralPath 'target\release\gengchou.exe')
+          )
+          if ($info.ProductName -ne $expectedProduct) {
+            throw 'Release PE ProductName does not match Cargo metadata.'
+          }
+          $fileVersion = ([string]$info.FileVersion).Trim()
+          $productVersion = ([string]$info.ProductVersion).Trim()
+          if ($fileVersion -ne $expectedVersion -and $fileVersion -ne "$expectedVersion.0") {
+            throw 'Release PE FileVersion does not match the Cargo version.'
+          }
+          if ($productVersion -ne $expectedVersion -and $productVersion -ne "$expectedVersion.0") {
+            throw 'Release PE ProductVersion does not match the Cargo version.'
+          }
+          $parts = $expectedVersion.Split('.')
+          if (
+            $info.FileMajorPart -ne [int]$parts[0] -or
+            $info.FileMinorPart -ne [int]$parts[1] -or
+            $info.FileBuildPart -ne [int]$parts[2] -or
+            $info.FilePrivatePart -ne 0 -or
+            $info.ProductMajorPart -ne [int]$parts[0] -or
+            $info.ProductMinorPart -ne [int]$parts[1] -or
+            $info.ProductBuildPart -ne [int]$parts[2] -or
+            $info.ProductPrivatePart -ne 0
+          ) {
+            throw 'Release PE numeric version does not match the Cargo version.'
+          }
+          if ($info.LegalCopyright -ne $expectedCopyright) {
+            throw 'Release PE LegalCopyright does not match Cargo metadata.'
+          }
 
       - name: Prepare release assets
         shell: pwsh

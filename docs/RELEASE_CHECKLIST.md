@@ -12,19 +12,37 @@ Run all checks against the final candidate commit before tagging:
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets --locked -- -D warnings`
 - `cargo test --locked`
-- `cargo audit` (with `.cargo/audit.toml` denying warnings; CI runs `rustsec/audit-check`)
+- `cargo audit` (with `.cargo/audit.toml` denying warnings). CI and Release
+  download the pinned `cargo-audit` 0.22.2 Windows binary from the official
+  RustSec release, verify its SHA-256, and fail on the real `cargo-audit`
+  exit code. Do not compile `cargo-audit` with the repository `rustc 1.86.0`
+  toolchain: `0.22.2` and `0.23.0` declare MSRV 1.88.
 - `.\tools\check-retired-identity.ps1`
 - `cargo build --locked` (debug build required for updater E2E harness)
 - `.\tests\update_ready_inbound_e2e.ps1`
 - `.\tests\updater_e2e.ps1 -Scenario Success`
 - `.\tests\updater_e2e.ps1 -Scenario ChildExit`
+- Build the release binary with both static CRT and path remapping. Setting
+  `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces the
+  `.cargo/config.toml` rustflags, so the override must include
+  `-C target-feature=+crt-static` together with `--remap-path-prefix` entries
+  for the user home directory, the repository root, and the Cargo registry
+  source directory. Supply both `\` and `/` forms. Compute those prefixes from
+  the build environment; do not commit machine-specific paths. Prefer
+  `CARGO_ENCODED_RUSTFLAGS` (`0x1f`-separated) so prefixes may contain spaces.
+  Remap broader prefixes first: when several remaps match, `rustc` applies the
+  last match.
 - `cargo build --release --locked`
-- `.\tools\check-portable-runtime.ps1`
+- `.\tools\check-portable-runtime.ps1` (rejects external MSVC/UCRT imports and
+  absolute repository, home, and Cargo registry source prefixes; success and
+  failure output must not print those absolute paths)
 - `.\tools\generate-dependency-licenses.ps1 -OutputPath tmp\DEPENDENCY_LICENSES.md`
 - Verify the immediately preceding official `vX.Y.Z` tag is an ancestor of `HEAD`
 - Inspect `target\release\gengchou.exe` PE properties (`ProductName = Gengchou`,
   `FileVersion` / `ProductVersion` matching the tag, retained upstream copyright,
-  and unchanged application icon)
+  and unchanged application icon). The release workflow checks `ProductName`,
+  `FileVersion`, `ProductVersion`, numeric version fields, and `LegalCopyright`
+  before packaging.
 
 ### Additional release-candidate hygiene
 
