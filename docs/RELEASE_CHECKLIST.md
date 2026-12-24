@@ -89,9 +89,10 @@ Run the rows applicable to what changed in this release:
   ```
 
   Do not use `--submit`. Set `Author` in the locale manifest to
-  `ynjmxn, lvfeinan and contributors`, keep `Publisher` and `Copyright`
-  unchanged, validate the manifests, inspect the full diff, and submit only
-  after approval.
+  `ynjmxn, lvfeinan and contributors`, keep `Publisher` unchanged, and ensure
+  `Copyright` matches `LegalCopyright` in `Cargo.toml`
+  (`Copyright (C) 2025 Craig Constable; modifications Copyright (C) 2026 ynjmxn`).
+  Validate the manifests, inspect the full diff, and submit only after approval.
 - After merge, confirm `manifests/y/ynjmxn/Gengchou/<version>` exists in the
   public WinGet registry.
 

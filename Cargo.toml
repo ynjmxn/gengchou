@@ -18,7 +18,7 @@ FileDescription = "Gengchou — AI quota monitor"
 OriginalFilename = "gengchou.exe"
 InternalName = "Gengchou"
 Comments = "Originally derived from CodeZeno/Claude-Code-Usage-Monitor"
-LegalCopyright = "Copyright (C) 2025 Craig Constable; modifications Copyright (C) 2026 Jianxin Yin"
+LegalCopyright = "Copyright (C) 2025 Craig Constable; modifications Copyright (C) 2026 ynjmxn"
 
 [dependencies]
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
