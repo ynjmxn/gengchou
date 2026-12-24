@@ -7,9 +7,7 @@
 
 # Gengchou
 
-**AI quota at a glance.**
-
-<sub>AI quota monitor for the Windows taskbar</sub>
+Track AI quota usage and reset times on the Windows taskbar.
 
 ![Windows](https://img.shields.io/badge/platform-Windows-blue)
 [![CI](https://github.com/ynjmxn/gengchou/actions/workflows/ci.yml/badge.svg)](https://github.com/ynjmxn/gengchou/actions/workflows/ci.yml)
@@ -22,11 +20,9 @@
 
 </div>
 
-Gengchou puts the quota windows your AI providers actually report — how much
-is used, and when it resets — directly on the Windows taskbar. Claude,
-Codex, Antigravity, and Grok each get a live percentage on whichever surface
-you prefer, from a full detail card down to a single tray number, so checking
-your remaining budget never means opening a dashboard.
+Gengchou shows the quota usage and reset times reported by Claude, Codex,
+Antigravity, and Grok on the taskbar, in the system tray, or in a floating
+window.
 
 > 烧香知夜漏，刻烛验更筹。
 >
@@ -123,7 +119,7 @@ The similarly named `CodeZeno.ClaudeCodeUsageMonitor` package is the
 original project, not this app.
 
 <details>
-<summary><b>Build from source</b> (Windows 10/11, stable Rust)</summary>
+<summary><b>Build from source</b> (Windows 10/11, Rust toolchain pinned in <code>rust-toolchain.toml</code>)</summary>
 
 ```powershell
 git clone https://github.com/ynjmxn/gengchou.git
@@ -363,8 +359,9 @@ To uninstall: disable **Start with Windows** if you enabled it, then delete
 the executable, `%APPDATA%\Gengchou`, and `%LOCALAPPDATA%\Gengchou`.
 
 Network traffic goes directly to the enabled and explicitly authorized
-providers (Anthropic, ChatGPT/Codex, Google, xAI) for read-only usage queries,
-plus GitHub for update checks and user-approved update downloads. The app never:
+providers (Anthropic, ChatGPT/Codex, Google, and Cursor or xAI for Grok
+depending on sign-in issuer) for read-only usage queries, plus GitHub for
+update checks and user-approved update downloads. The app never:
 
 - collects analytics or telemetry, or uploads any files;
 - sends credentials anywhere except the provider that issued them;
@@ -381,7 +378,9 @@ proxy, and finally a direct connection. Automatic PAC/WPAD scripts are not
 executed yet.
 
 Provider bearer tokens travel inside each TLS request, so only configure
-proxies you trust.
+proxies you trust. Before sharing `diagnose.log` in a bug report, remove local
+paths, WSL distribution names, timestamps, or other environment details you do
+not wish to disclose.
 
 ## Update troubleshooting
 
@@ -401,8 +400,7 @@ executable or the update workspace.
 The project began as a stability rework of the original code. External
 `WM_DESTROY`, `explorer.exe` taskbar rebuilds, and RDP session switches
 trigger in-process recovery — relaunch is only a last resort — and panics
-are logged instead of silently ending the process. See
-[PROVENANCE.md](PROVENANCE.md) for the technical summary.
+are logged instead of silently ending the process.
 
 ## Acknowledgements & license
 
@@ -416,6 +414,7 @@ This project is not affiliated with, endorsed by, or sponsored by Code Zeno
 Pty Ltd, Anthropic, OpenAI, Google, or xAI. Product names are used only to
 describe compatibility; all trademarks belong to their respective owners.
 
-MIT License — see [LICENSE](LICENSE),
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and
-[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md) for retained notices.
+MIT License — see [LICENSE](LICENSE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for retained notices. Rust
+dependency licenses are generated at release time and included as
+`DEPENDENCY_LICENSES.md` in each GitHub Release and portable ZIP.

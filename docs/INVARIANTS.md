@@ -157,5 +157,6 @@ stops re-listing them as gaps to close.
 - Every new release commit must descend from the immediately preceding official
   release tag. See [RELEASE_HISTORY.md](RELEASE_HISTORY.md) for the one recorded
   historical discontinuity and the correct comparison anchors.
-- Do not tag, publish, push, or submit WinGet manifests without explicit owner
-  approval. Prepare WinGet only from a public, re-downloaded GitHub release.
+- Do not tag, publish, push, or submit WinGet manifests without explicit
+  maintainer approval. Prepare WinGet only from a public, re-downloaded GitHub
+  release.

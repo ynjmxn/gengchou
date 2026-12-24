@@ -1,15 +1,8 @@
 # Security Policy
 
-## Supported versions
-
 Security fixes are provided for the latest published release. Older releases
 may be used to reproduce a report, but users should update to the newest
 version once a fix is available.
-
-| Version | Supported |
-| --- | --- |
-| Latest release | Yes |
-| Older releases | No |
 
 ## Reporting a vulnerability
 
@@ -29,8 +22,8 @@ Include, when possible:
 
 Do not include access tokens, cookies, provider credentials, private usage
 data, or unredacted diagnostic logs. Reports are handled on a best-effort
-basis; the maintainer will coordinate disclosure after the issue and a safe
-upgrade path have been assessed.
+basis; disclosure is coordinated after the issue and a safe upgrade path have
+been assessed.
 
 Provider outages, account access, quota calculations, billing, and upstream
 API behavior are normally outside this project's security scope unless

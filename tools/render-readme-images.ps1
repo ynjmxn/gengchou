@@ -24,11 +24,88 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $exe = Join-Path $repoRoot 'target\debug\gengchou.exe'
 $dumpRoot = Join-Path $repoRoot 'tmp\readme-dumps'
 $outDir = Join-Path $repoRoot '.github\readme'
+$scriptPath = $MyInvocation.MyCommand.Path
+
+function Get-PathVariants([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path)) { return @() }
+    $full = $path
+    try { $full = [IO.Path]::GetFullPath($path) } catch { }
+    $candidates = @(
+        $path,
+        $full,
+        $path.TrimEnd('\', '/'),
+        $full.TrimEnd('\', '/')
+    )
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $variants = New-Object System.Collections.Generic.List[string]
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        foreach ($form in @($candidate, $candidate.Replace('\', '/'), $candidate.Replace('/', '\'))) {
+            if ($seen.Add($form)) { $variants.Add($form) }
+        }
+    }
+    return @($variants | Sort-Object { $_.Length } -Descending)
+}
+
+function ConvertTo-RedactedText([string]$text) {
+    if ([string]::IsNullOrEmpty($text)) { return $text }
+    $result = $text
+    foreach ($variant in (Get-PathVariants $repoRoot)) {
+        $result = [regex]::Replace($result, [regex]::Escape($variant), '<repo>', 'IgnoreCase')
+    }
+    foreach ($variant in (Get-PathVariants $scriptPath)) {
+        $result = [regex]::Replace($result, [regex]::Escape($variant), '<script>', 'IgnoreCase')
+    }
+    $homePath = $env:USERPROFILE
+    if ([string]::IsNullOrWhiteSpace($homePath)) { $homePath = [string]$HOME }
+    foreach ($variant in (Get-PathVariants $homePath)) {
+        $result = [regex]::Replace($result, [regex]::Escape($variant), '<home>', 'IgnoreCase')
+    }
+    return $result
+}
+
+function Write-RedactedHost([string]$text) {
+    Write-Host (ConvertTo-RedactedText $text)
+}
+
+function Fail-Render([string]$message, [int]$code = 1) {
+    if ($code -eq 0) { $code = 1 }
+    [Console]::Error.WriteLine((ConvertTo-RedactedText $message))
+    exit $code
+}
+
+function Read-Utf8File([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+}
+
+function Invoke-CargoBuildLocked {
+    $stdoutFile = [IO.Path]::GetTempFileName()
+    $stderrFile = [IO.Path]::GetTempFileName()
+    try {
+        $cargo = Get-Command cargo -ErrorAction Stop | Select-Object -ExpandProperty Source
+        $process = Start-Process -FilePath $cargo -ArgumentList @('build', '--locked') -WorkingDirectory $repoRoot -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+        return @{
+            ExitCode = [int]$process.ExitCode
+            StdOut   = Read-Utf8File $stdoutFile
+            StdErr   = Read-Utf8File $stderrFile
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $stdoutFile, $stderrFile -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Push-Location $repoRoot
 try {
-    cargo build --locked
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    $build = Invoke-CargoBuildLocked
+    if (-not [string]::IsNullOrEmpty($build.StdOut)) {
+        [Console]::Out.Write((ConvertTo-RedactedText $build.StdOut))
+    }
+    if (-not [string]::IsNullOrEmpty($build.StdErr)) {
+        [Console]::Error.Write((ConvertTo-RedactedText $build.StdErr))
+    }
+    if ($build.ExitCode -ne 0) { Fail-Render 'cargo build failed' $build.ExitCode }
 
     if (Test-Path $dumpRoot) { Remove-Item -Recurse -Force $dumpRoot }
     New-Item -ItemType Directory -Force $dumpRoot | Out-Null
@@ -44,12 +121,20 @@ try {
     Start-Process -Wait -FilePath $exe -ArgumentList '--dump-widget', "$dumpRoot\widget"
     Start-Process -Wait -FilePath $exe -ArgumentList '--dump-tray-icons', "$dumpRoot\tray"
 
+    function Get-DisplayPath([string]$fullPath) {
+        $prefix = $repoRoot.TrimEnd('\', '/') + '\'
+        if ($fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            return $fullPath.Substring($prefix.Length).Replace('\', '/')
+        }
+        return [IO.Path]::GetFileName($fullPath)
+    }
+
     function Convert-BmpToPng([string]$bmpPath, [string]$pngPath) {
-        if (-not (Test-Path -LiteralPath $bmpPath)) { throw "missing dump: $bmpPath" }
+        if (-not (Test-Path -LiteralPath $bmpPath)) { Fail-Render "missing dump: $(Get-DisplayPath $bmpPath)" }
         $img = [System.Drawing.Image]::FromFile($bmpPath)
         try { $img.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png) }
         finally { $img.Dispose() }
-        Write-Host "wrote $pngPath"
+        Write-RedactedHost "wrote $(Get-DisplayPath $pngPath)"
     }
 
     foreach ($lang in @('en', 'zh')) {
@@ -110,13 +195,18 @@ try {
         finally { $g.Dispose() }
         try { $canvas.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png) }
         finally { $canvas.Dispose() }
-        Write-Host "wrote $pngPath"
+        Write-RedactedHost "wrote $(Get-DisplayPath $pngPath)"
     }
 
     Compose-TrayStrip 'dark' "$outDir\tray-icons-dark.png"
     Compose-TrayStrip 'light' "$outDir\tray-icons-light.png"
 
-    Write-Host 'README images rendered.'
+    Write-RedactedHost 'README images rendered.'
+}
+catch {
+    $message = $_.Exception.Message
+    if ([string]::IsNullOrWhiteSpace($message)) { $message = 'README image render failed' }
+    Fail-Render $message
 }
 finally {
     Pop-Location

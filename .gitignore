@@ -1,13 +1,10 @@
 # Rust build artifacts
 /target/
 
-# Cargo lock (optional for binaries, included by default)
-# Cargo.lock
-
-# Debug/log files
+# Debug and log files
 *.log
 
-# IDE
+# Editor and IDE files
 .idea/
 .vscode/
 .history/
@@ -15,31 +12,13 @@
 *.swo
 *~
 
-# OS
+# OS metadata
 Thumbs.db
 Desktop.ini
 .DS_Store
 
-# Local release workflow helper
-workflow.cmd
-AGENTS.md
-
-# Local WinGet manifest generation output
+# Local build, packaging, and test scratch outputs
+/dist/
 /manifests/
-
-# Local build deliverables (copied from target/release)
-/outputs/
-
-# Local packaging and runtime verification
-/output/
-/runtime_verify/
+/release-verify/
 /tmp/
-
-# Local agent configuration
-/.agents/
-/.claude/
-/.codex/
-/.codex-remote-attachments/
-
-# Private planning and research notes (never publish)
-/docs/superpowers/

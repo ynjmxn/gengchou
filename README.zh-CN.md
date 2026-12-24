@@ -7,9 +7,7 @@
 
 # 更筹 Gengchou
 
-**AI 配额，一目了然。**
-
-<sub>Windows 任务栏 AI 配额监控工具</sub>
+在 Windows 任务栏实时查看 AI 额度用量与重置时间。
 
 ![Windows](https://img.shields.io/badge/platform-Windows-blue)
 [![CI](https://github.com/ynjmxn/gengchou/actions/workflows/ci.yml/badge.svg)](https://github.com/ynjmxn/gengchou/actions/workflows/ci.yml)
@@ -22,7 +20,7 @@
 
 </div>
 
-更筹 Gengchou（读作 `gēng chóu`）把服务商实际返回的配额窗口、已用比例和重置时间直接放到 Windows 任务栏。Claude、Codex、Antigravity 和 Grok 都能实时显示；你可以选择完整的详情卡片，也可以只保留托盘数字，不必再打开各家的控制台查看配额。
+更筹 Gengchou（读作 `gēng chóu`）可在任务栏、系统托盘或桌面浮窗中显示 Claude、Codex、Antigravity 和 Grok 实际返回的额度用量与重置时间。
 
 > 烧香知夜漏，刻烛验更筹。
 >
@@ -35,17 +33,17 @@
 |  | 深色 | 浅色 |
 | ---: | :--- | :--- |
 | **任务栏小组件** | <img src=".github/readme/widget-badges-dark.png" alt="任务栏小组件（深色）：每家服务商一个徽章，含 logo、窗口标签、用量百分比和重置倒计时"> | <img src=".github/readme/widget-badges-light.png" alt="任务栏小组件（浅色）"> |
-| **桌面浮窗** | <img src=".github/readme/floating-rows-dark.png" alt="桌面浮窗（深色）：每家服务商最多两个配额窗口，百分比、倒计时与微量表对齐"> | <img src=".github/readme/floating-rows-light.png" alt="桌面浮窗（浅色）"> |
+| **桌面浮窗** | <img src=".github/readme/floating-rows-dark.png" alt="桌面浮窗（深色）：每家服务商最多两个额度窗口，百分比、倒计时与微量表对齐"> | <img src=".github/readme/floating-rows-light.png" alt="桌面浮窗（浅色）"> |
 | **托盘图标** | <img src=".github/readme/tray-icons-dark.png" alt="托盘图标（深色）：各服务商用量数字叠于自适应量条之上"> | <img src=".github/readme/tray-icons-light.png" alt="托盘图标（浅色）"> |
 
 这些预览图均由应用的 `--dump-widget`、`--dump-tray-icons` 和 `--dump-detail-popup` 模式渲染，显示的是发布代码直接绘制的结果。可运行 [`tools/render-readme-images.ps1`](tools/render-readme-images.ps1) 重新生成。
 
-- **任务栏小组件**嵌入任务栏本体。每家服务商对应一个内容自适应的单行徽章，显示 logo、配额窗口标签、用量和重置倒计时。悬停徽章可查看该服务商报告的所有配额窗口及重置时间；拖动左侧分隔线可调整位置，拖到另一条任务栏即可切换显示器。Explorer 暂时不可用时，小组件会保持隐藏，并在任务栏恢复后重新嵌入。不支持竖排任务栏：徽章按横向任务栏排布，比停靠在左侧或右侧的任务栏更宽，这种布局下请改用桌面浮窗或托盘图标。
-- **桌面浮窗**是独立的置顶数字视图。每家服务商最多显示两个用量最高的配额窗口，标签、百分比和倒计时排列在各自的微量表上方。桌面浮窗任意位置均可拖动，短按则打开详情弹窗。位置会跨重启保存，并与工作区边缘保持 8 个逻辑像素的间距；也可在**设置**中恢复默认位置。
-- **托盘图标**会为每个已启用的服务商显示一枚实时图标。数字和自适应量条取自接口实际返回的配额窗口；暂无数据时显示服务商首字母。关闭**服务商托盘图标**后只保留一个中性软件图标。此外，当没有任何服务商获得凭据访问权限时也会显示软件图标——此时摆出任何一家的标志都不诚实；你的偏好不会被改写，任何一家重新获授权后服务商图标就会回来。
+- **任务栏小组件**嵌入任务栏本体。每家服务商对应一个内容自适应的单行徽章，显示 logo、额度窗口标签、用量和重置倒计时。悬停徽章可查看该服务商报告的所有额度窗口及重置时间；拖动左侧分隔线可调整位置，拖到另一条任务栏即可切换显示器。Explorer 暂时不可用时，小组件会保持隐藏，并在任务栏恢复后重新嵌入。不支持竖排任务栏：徽章按横向任务栏排布，比停靠在左侧或右侧的任务栏更宽，这种布局下请改用桌面浮窗或托盘图标。
+- **桌面浮窗**是独立的置顶数字视图。每家服务商最多显示两个用量最高的额度窗口，标签、百分比和倒计时排列在各自的微量表上方。桌面浮窗任意位置均可拖动，短按则打开详情弹窗。位置会跨重启保存，并与工作区边缘保持 8 个逻辑像素的间距；也可在**设置**中恢复默认位置。
+- **托盘图标**会为每个已启用的服务商显示一枚实时图标。数字和自适应量条取自接口实际返回的额度窗口；暂无数据时显示服务商首字母。关闭**服务商托盘图标**后只保留一个中性软件图标。此外，当没有任何服务商获得凭据访问权限时也会显示软件图标——此时摆出任何一家的标志都不诚实；你的偏好不会被改写，任何一家重新获授权后服务商图标就会回来。
 - **详情弹窗**可从任意视图左键打开，显示各服务商的状态、精确重置时间和刷新倒计时。固定打开与锁定位置是两个独立控制：固定偏好会跨弹窗关闭和应用重启保留，位置锁定只在本次打开期间生效。
 
-任何配额窗口达到 90% 时，对应服务商的徽章会变红，并显示该窗口的重置倒计时：
+任一额度窗口已用比例达到 90% 时，对应服务商的徽章会变红，并显示该窗口的重置倒计时：
 
 <div align="center">
 <img src=".github/readme/widget-badges-warn-dark.png" alt="警示状态的任务栏小组件：Claude 的 7 天窗口达 92%，红色徽章接管并显示重置倒计时">
@@ -74,7 +72,7 @@
 名称相近的 `CodeZeno.ClaudeCodeUsageMonitor` 是原项目的软件包，不是本应用。
 
 <details>
-<summary><b>从源码构建</b>（Windows 10/11，稳定版 Rust）</summary>
+<summary><b>从源码构建</b>（Windows 10/11，Rust 工具链版本见 <code>rust-toolchain.toml</code>）</summary>
 
 ```powershell
 git clone https://github.com/ynjmxn/gengchou.git
@@ -96,7 +94,7 @@ cargo build --release --locked
 
 ## 视图之外
 
-- 配额数据来自各服务商实际返回的窗口和重置时间，不做猜测或外推
+- 额度数据来自各服务商实际返回的窗口和重置时间，不做猜测或外推
 - 新安装显示在本机探测到的服务商；如果一个也没探测到，会保留一个仅在本地轮询的 Codex 占位项，以便识别首次登录；此后 Claude、Codex、Google Antigravity、Grok 可任意组合启用或关闭
 - 高对比度模式下使用 Windows 系统颜色
 - 可选的重置通知（默认关闭）
@@ -111,7 +109,7 @@ cargo build --release --locked
 
 - **Claude**：已登录 Windows 或 WSL 中的 Claude Code，或者已登录 Windows Claude Desktop；Desktop 存在受支持的本地会话时无需安装 CLI。Claude Code 凭据会同时检查 Windows 和所有已知可用 WSL 发行版。Windows 默认读取 `%USERPROFILE%\.claude\.credentials.json`，设置 `CLAUDE_CONFIG_DIR` 后改读该目录下的 `.credentials.json`；每个 WSL 发行版按其自身的 `CLAUDE_CONFIG_DIR` 或 `$HOME/.claude` 解析
 - **Codex**：已登录的 Codex Desktop 或 CLI 会话；如果 Desktop 已保存受支持的本地会话，无需另外安装 CLI。Windows 侧读取 `%CODEX_HOME%\auth.json`（默认 `%USERPROFILE%\.codex\auth.json`）或 Windows 凭据管理器中的 Codex 条目；如均不可用，再读取**正在运行的** WSL 发行版中的 `$CODEX_HOME/auth.json`（默认 `$HOME/.codex/auth.json`）
-- **Antigravity**：已登录的 Antigravity 会话（IDE 与 CLI 共用同一条凭据）。若存在 `%USERPROFILE%\.gemini\antigravity-unified-session`，Windows 侧先读取凭据管理器中的 `gemini:antigravity-unified`，仅当该条目不存在时才回落到 `gemini:antigravity`；没有该标志文件时顺序相反。Windows 两侧条目都不可用时，再读取**正在运行的** WSL 发行版中的 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`。配额请求只发往 `daily-cloudcode-pa.googleapis.com`
+- **Antigravity**：已登录的 Antigravity 会话（IDE 与 CLI 共用同一条凭据）。若存在 `%USERPROFILE%\.gemini\antigravity-unified-session`，Windows 侧先读取凭据管理器中的 `gemini:antigravity-unified`，仅当该条目不存在时才回落到 `gemini:antigravity`；没有该标志文件时顺序相反。Windows 两侧条目都不可用时，再读取**正在运行的** WSL 发行版中的 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`。用量查询请求只发往 `daily-cloudcode-pa.googleapis.com`
 - **Grok**：已登录的 grok CLI 会话。Windows 侧读取 `%GROK_HOME%\auth.json`（默认 `%USERPROFILE%\.grok\auth.json`）；如不可用，再读取**正在运行的** WSL 发行版中的 `$GROK_HOME/auth.json`（默认 `$HOME/.grok/auth.json`）。`auth.json` 可能同时保存来自多个身份提供方的登录条目。若存在可用的 `cursor::session`（或 issuer 为 `https://cursor.com` 的条目），优先使用该会话，且该令牌只发往 Cursor 用量接口。没有 Cursor 会话时，才使用由 xAI 自己签发的条目，且该令牌只会发往 xAI。环境变量 `XAI_API_KEY` 不是会话登录态，不会被读取
 
 Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时读取。读取停止的发行版会启动它的虚拟机，而这项检查是按计划执行的，因此更筹不会为此唤醒 WSL。需要时可先启动发行版，再从右键菜单的**服务商访问权限 → 重新探测服务商**触发一次检查。
@@ -122,7 +120,7 @@ Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时
 
 只有 CLI 版本确实变化时才发送通知，且该通知不可关闭：更筹动了你机器上的东西，就一定会告知。真正的开关是 `DISABLE_UPDATES=1`，它直接停掉更新本身。仅凭据恢复或改用 Desktop 会话不会打扰用户。没有任何可用会话时，不可续刷和服务端拒绝显示**认证失败**并提示重新登录 Claude；本机完全没有凭据则显示**未检测到**。Claude Desktop 用户可先发送一条消息，让正常会话流程尝试刷新凭据；若监控仍未恢复，再退出并重新登录。Claude Code CLI 用户可在终端运行 `claude auth login`。登录后，凭据监视会自动恢复用量监控。
 
-发现新服务商、配额重置、发现新版本和 Claude Code 更新都属于例行通知：使用更筹应用图标并保持静音。只有当前凭据确实需要用户处理时，才使用 Windows 警告字形和通知声音。
+发现新服务商、额度重置、发现新版本和 Claude Code 更新都属于例行通知：使用更筹应用图标并保持静音。只有当前凭据确实需要用户处理时，才使用 Windows 警告字形和通知声音。
 
 更筹每天检查一次自身更新，同一个新版本只提示一次——每天重复提醒是打扰。点击该通知会询问是否现在更新。错过也不要紧：详情弹窗页脚会一直写着 `v2.5.3 → 2.5.4`，点这行字会问同样的问题。**设置**里的版本项保留同一个入口，也是键盘用户的通路。
 
@@ -143,7 +141,7 @@ Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时
 | 内容 | 位置 |
 | --- | --- |
 | 设置——包括各服务商授权标志，绝不含令牌 | `%APPDATA%\Gengchou\settings.json` |
-| 用量缓存——仅百分比、配额窗口元数据和重置时间，绝不含令牌 | `%APPDATA%\Gengchou\usage-cache.json` |
+| 用量缓存——仅百分比、额度窗口元数据和重置时间，绝不含令牌 | `%APPDATA%\Gengchou\usage-cache.json` |
 | 诊断日志（每代只追加；运行中自动轮换；仅保留当前文件和一份 `.old`） | `%LOCALAPPDATA%\Gengchou\diagnose.log` |
 | 读不出来的设置文件，保留而非丢弃；只留一代 | `%APPDATA%\Gengchou\settings.json.corrupt` |
 | 空文件，它的独占句柄就是单实例守卫；不会向其写入任何内容 | `%APPDATA%\Gengchou\instance.lock` |
@@ -156,7 +154,7 @@ Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时
 
 卸载前，如已启用**开机启动**，请先在菜单中关闭，然后删除可执行文件、`%APPDATA%\Gengchou` 和 `%LOCALAPPDATA%\Gengchou` 两个目录。
 
-网络请求会直接发往已启用且获得明确授权的服务商（Anthropic、ChatGPT/Codex、Google、xAI）查询用量；检查更新或用户确认更新时还会连接 GitHub。本应用不会：
+网络请求会直接发往已启用且获得明确授权的服务商（Anthropic、ChatGPT/Codex、Google，以及根据 Grok 登录签发方对应的 Cursor 或 xAI）查询用量；检查更新或用户确认更新时还会连接 GitHub。本应用不会：
 
 - 收集分析或遥测数据，或上传任何文件；
 - 将凭据发送给签发者以外的任何一方；
@@ -166,7 +164,7 @@ Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时
 
 代理按以下顺序选择：标准 `ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` 环境变量、Windows 当前用户的固定系统代理、直连。自动 PAC/WPAD 脚本暂不执行。
 
-服务商 Bearer 令牌包含在每个 TLS 请求中，请只配置你信任的代理。
+服务商 Bearer 令牌包含在每个 TLS 请求中，请只配置你信任的代理。向外分享 `diagnose.log` 排查问题前，请先移除本机路径、WSL 发行版名称、时间戳等不愿公开的环境信息。
 
 ## 更新故障排查
 
@@ -176,10 +174,10 @@ Codex、Antigravity 与 Grok 的 WSL 凭据只在发行版**已经在运行**时
 
 ## 稳定性
 
-本项目最初从原项目的稳定性改造开始。遇到外部 `WM_DESTROY`、`explorer.exe` 任务栏重建或 RDP 会话切换时，应用会先尝试在进程内恢复，只有失败后才重启进程。panic 会写入诊断日志。技术摘要见 [PROVENANCE.md](PROVENANCE.md)（英文）。
+本项目最初从原项目的稳定性改造开始。遇到外部 `WM_DESTROY`、`explorer.exe` 任务栏重建或 RDP 会话切换时，应用会先尝试在进程内恢复，只有失败后才重启进程。panic 会写入诊断日志。
 
 ## 致谢与许可证
 
-更筹原名 **AI Usage Monitor**，最初派生自 [CodeZeno/Claude-Code-Usage-Monitor](https://github.com/CodeZeno/Claude-Code-Usage-Monitor) v1.4.8（提交 `9b29972`），现已独立开发（[项目起源](PROVENANCE.md)）。托盘图标的呈现方式，以及部分 Claude 用量轮询、缓存、冷却和速率限制处理，改编自或参考了 [jens-duttke/usage-monitor-for-claude](https://github.com/jens-duttke/usage-monitor-for-claude)。本项目与 Code Zeno Pty Ltd、Anthropic、OpenAI、Google 或 xAI 不存在从属、认可或赞助关系。产品名仅用于说明兼容性；所有商标归各自权利人所有。
+更筹原名 **AI Usage Monitor**，最初派生自 [CodeZeno/Claude-Code-Usage-Monitor](https://github.com/CodeZeno/Claude-Code-Usage-Monitor) v1.4.8（提交 `9b29972`），现已独立开发。托盘图标的呈现方式，以及部分 Claude 用量轮询、缓存、冷却和速率限制处理，改编自或参考了 [jens-duttke/usage-monitor-for-claude](https://github.com/jens-duttke/usage-monitor-for-claude)。本项目与 Code Zeno Pty Ltd、Anthropic、OpenAI、Google 或 xAI 不存在从属、认可或赞助关系。产品名仅用于说明兼容性；所有商标归各自权利人所有。
 
-MIT License。保留的许可与归属声明见 [LICENSE](LICENSE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)。
+MIT License。保留的许可与归属声明见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；Rust 依赖许可清单（`DEPENDENCY_LICENSES.md`）会在每次发布时自动生成并随 GitHub Release 资产与便携 ZIP 一并分发。

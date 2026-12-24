@@ -14,6 +14,14 @@ The original copyright notice and complete MIT License are preserved in
 [LICENSE](LICENSE). The application icon and the original taskbar-widget code
 originate from this project.
 
+The current `main` branch starts from a snapshot of upstream v1.4.8
+(`9b29972`) and has since developed independently as Gengchou (with isolated
+executable, window class, `%APPDATA%\Gengchou` settings directory,
+`%LOCALAPPDATA%\Gengchou` diagnostics/updates directory, and independent
+GitHub Releases). No ongoing synchronization with upstream is planned. See
+[docs/RELEASE_HISTORY.md](docs/RELEASE_HISTORY.md) for historical tag
+comparison anchors.
+
 ## jens-duttke/usage-monitor-for-claude
 
 - Source: https://github.com/jens-duttke/usage-monitor-for-claude

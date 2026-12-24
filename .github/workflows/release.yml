@@ -63,9 +63,6 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
-        with:
-          toolchain: 1.86.0
-          components: rustfmt, clippy
 
       - name: Verify tag and binary identity
         shell: pwsh
@@ -126,13 +123,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
+          .\tools\generate-dependency-licenses.ps1 -OutputPath dist\DEPENDENCY_LICENSES.md
           Copy-Item -LiteralPath target\release\gengchou.exe -Destination dist\gengchou.exe
           Copy-Item -LiteralPath LICENSE -Destination dist\LICENSE
           Copy-Item -LiteralPath THIRD_PARTY_NOTICES.md -Destination dist\THIRD_PARTY_NOTICES.md
-          Copy-Item -LiteralPath DEPENDENCY_LICENSES.md -Destination dist\DEPENDENCY_LICENSES.md
           Copy-Item -LiteralPath README.md -Destination dist\README.md
           Copy-Item -LiteralPath README.zh-CN.md -Destination dist\README.zh-CN.md
-          Copy-Item -LiteralPath PROVENANCE.md -Destination dist\PROVENANCE.md
 
           $bundleFiles = @(
             "dist\gengchou.exe",
@@ -140,8 +136,7 @@ jobs:
             "dist\THIRD_PARTY_NOTICES.md",
             "dist\DEPENDENCY_LICENSES.md",
             "dist\README.md",
-            "dist\README.zh-CN.md",
-            "dist\PROVENANCE.md"
+            "dist\README.zh-CN.md"
           )
           Compress-Archive -LiteralPath $bundleFiles -DestinationPath dist\gengchou-windows-x64.zip -Force
 
@@ -151,8 +146,7 @@ jobs:
             'THIRD_PARTY_NOTICES.md',
             'DEPENDENCY_LICENSES.md',
             'README.md',
-            'README.zh-CN.md',
-            'PROVENANCE.md'
+            'README.zh-CN.md'
           )
           $bundle = @{ Path = 'dist\gengchou-windows-x64.zip'; Exe = 'gengchou.exe' }
           $archive = [System.IO.Compression.ZipFile]::OpenRead(
@@ -165,8 +159,8 @@ jobs:
                 throw ('Release bundle {0} is missing required entry: {1}' -f $bundle.Path, $requiredEntry)
               }
             }
-            if ($bundleEntries.Count -ne 7) {
-              throw ('Release bundle {0} has {1} entries; expected exactly 7.' -f $bundle.Path, $bundleEntries.Count)
+            if ($bundleEntries.Count -ne 6) {
+              throw ('Release bundle {0} has {1} entries; expected exactly 6.' -f $bundle.Path, $bundleEntries.Count)
             }
           }
           finally {
@@ -200,13 +194,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          $notesFile = Join-Path '.github/release-notes' ($env:GITHUB_REF_NAME + '.md')
+          $notesFile = '.github/release-notes/next.md'
           if (-not (Test-Path -LiteralPath $notesFile -PathType Leaf)) {
-            throw ('Release notes file not found: {0}' -f $notesFile)
+            throw ('Release notes draft not found: {0}' -f $notesFile)
           }
           $notes = Get-Content -LiteralPath $notesFile -Raw
-          if ($notes.Contains('RELEASE_NOTES_TODO')) {
-            throw ('Release notes still contain placeholders: {0}' -f $notesFile)
+          if ([string]::IsNullOrWhiteSpace($notes) -or $notes.Contains('RELEASE_NOTES_TODO')) {
+            throw ('Release notes draft is empty or still contains placeholders: {0}' -f $notesFile)
           }
 
           gh release create $env:GITHUB_REF_NAME `
